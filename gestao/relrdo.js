@@ -79,7 +79,8 @@ function rrGerar() {
       (etapas ? '<div class="rot" style="margin-top:4px">Etapas</div><div class="txt">' + etapas + '</div>' : '') + '</div>' +
       '<div class="eq"><div class="rot">Equipe (' + eq.length + ')</div>' + (equipe || '<span class="cz">—</span>') + '</div></div>' +
       (fotos.length ? '<div class="ft">' + fotos.map(function (f) { return '<img src="' + esc(rrFotoUrl(f)) + '" alt="" onload="rrFotoOk()" onerror="rrFotoOk(1)">'; }).join('') + '</div>' +
-        (total > fotos.length ? '<div class="cz" style="font-size:9px;margin-top:2px">+ ' + (total - fotos.length) + ' foto(s) no RDO completo</div>' : '') : '') +
+        (total > fotos.length ? '<div class="cz" style="font-size:9px;margin:0 8px 4px">+ ' + (total - fotos.length) + ' foto(s) no RDO completo</div>' : '') : '') +
+      '<div class="vis"><div>Nome do aprovador' + (RR.aprovador ? ': <b>' + esc(RR.aprovador) + '</b>' : '') + '</div><div>Assinatura</div><div>Data</div></div>' +
       '</div>';
   }).join('');
   RR._fotosTot = nFotos; RR._fotosOk = 0; RR._fotosErr = 0;
@@ -99,6 +100,7 @@ function rrGerar() {
     '#rr-print .rdo-c{display:grid;grid-template-columns:1fr 52mm;gap:8px;padding:4px 8px}#rr-print .rot{font-size:8.5px;text-transform:uppercase;color:#5f6b7a;font-weight:bold;letter-spacing:.3px}' +
     '#rr-print .txt{white-space:pre-line}#rr-print .eq{font-size:9.5px;border-left:1px solid #e1e5ea;padding-left:8px}#rr-print .cz{color:#777}' +
     '#rr-print .ft{display:grid;grid-template-columns:repeat(6,1fr);gap:3px;padding:0 8px 6px}#rr-print .ft img{width:100%;aspect-ratio:4/3;object-fit:cover;border:1px solid #ddd;background:#f2f2f2}' +
+    '#rr-print .vis{display:grid;grid-template-columns:1.4fr 1.6fr 1fr;gap:12px;padding:16px 8px 5px;border-top:1px dashed #c9ced6;font-size:9px;color:#5f6b7a}#rr-print .vis div{border-top:1px solid #000;padding-top:2px}#rr-print .vis b{color:#111}' +
     '#rr-print .ass{break-inside:avoid;page-break-inside:avoid;border:1px solid #c9ced6;margin-top:10px;padding:8px 10px}' +
     '#rr-print .ass .cols{display:grid;grid-template-columns:1fr 1fr;gap:28px;margin-top:34px}#rr-print .ass .ln{border-top:1px solid #000;padding-top:3px;text-align:center}' +
     '#rr-print .ass .dados{display:grid;grid-template-columns:2fr 1.3fr 1fr;gap:10px;margin-top:14px}#rr-print .ass .dados div{border-bottom:1px solid #000;padding-bottom:12px;font-size:9px;color:#5f6b7a}' +
