@@ -97,6 +97,7 @@ function tTelaDiarios() {
   var l = tCarrega('diar_' + p.id, 'listarDiariosObra', [p.id], 'tDiarios');
   var h = gVoltar('tObra') + tH('📒 Diários de obra', esc(p.nome) + ' · toque em Editar para corrigir o RDO ou anexar fotos');
   h += tBtn('➕ Novo RDO', 'tRdoNovo()', 'lar');
+  h += tBtn('🧾 Relatório do período (para assinatura)', "gIr('tRelRdo')", 'sec');
   if (!l) { $('tela').innerHTML = h + tCarregando(); return; }
   l = l.slice().sort(function (a, b) { return (Number(b.numero) || 0) - (Number(a.numero) || 0); });
   $('tela').innerHTML = h + '<div class="card"><ul class="lista">' + (l.length ? l.map(function (d, i) {
