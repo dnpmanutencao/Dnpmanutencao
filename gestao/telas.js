@@ -112,6 +112,7 @@ function tTelaDiarios() {
 function tTelaFreq() {
   var l = tCarrega('freq_' + T.mes, 'listarResumoFrequencia', [T.mes], 'tFreq');
   var h = gVoltar('auto') + tH('📅 Frequência e ponto') + tMesSel();
+  h += '<div class="card">' + tBtn('📨 Solicitações de ajuste do app', "tLimpa('ajustes');tLimpa('envErros');gIr('tAjustes')", 'lar') + '</div>';
   if (!l) { $('tela').innerHTML = h + tCarregando(); return; }
   $('tela').innerHTML = h + '<div class="card"><input id="t-busca" placeholder="🔎 Buscar funcionário"><ul class="lista" id="t-lista"></ul></div>';
   var pinta = function () {
@@ -752,3 +753,53 @@ var _tMenuExtra = gMenuExtra;
 gMenuExtra = function () {
   return _tMenuExtra() + (gPode('usuarios', 'ver') ? '<button class="bat" style="text-align:left;padding:14px" onclick="gIr(\'tDocsEmp\')">📁 Documentos da empresa<small>certidões, alvará, PGR · baixar</small></button>' : '');
 };
+
+// ================= SOLICITAÇÕES DE AJUSTE DE PONTO (App de Campo) =================
+// O funcionário pede pelo app de campo; aqui o gestor confere, completa os horários e aprova ou recusa.
+function tAjHora(v) { return v ? String(v).slice(0, 5) : ''; }
+function tTelaAjustes() {
+  var l = tCarrega('ajustes', 'appAdminAjustes', [], 'tAjustes');
+  var er = tCarrega('envErros', 'appAdminErrosEnvio', [], 'tAjustes');
+  var h = gVoltar('tFreq') + tH('📨 Solicitações de ajuste', 'pedidos feitos pelos funcionários no app de campo');
+  if (!l) { $('tela').innerHTML = h + tCarregando(); return; }
+  T.ajustes = l;
+  var pend = l.filter(function (a) { return a.status === 'Pendente'; });
+  h += '<div class="card"><h2 style="margin-top:0">Pendentes (' + pend.length + ')</h2>' + (pend.length ? '' : '<p class="muted">Nenhuma solicitação pendente.</p>') + '</div>';
+  pend.forEach(function (a) {
+    var i = l.indexOf(a), at = a.atual || {}, atP = at.p || [];
+    var linhas = T_ROT_HORAS.map(function (rot, j) {
+      var v = tAjHora(a.p[j]) || tAjHora(atP[j]);
+      return '<tr style="border-top:1px solid #eee"><td style="padding:4px 0">' + rot + '</td><td style="text-align:center;color:#888">' + (tAjHora(atP[j]) || '—') + '</td><td style="text-align:center;font-weight:700">' + (tAjHora(a.p[j]) || '—') + '</td>' +
+        '<td><input type="time" id="aj-' + i + '-' + j + '" value="' + esc(v) + '" style="width:96px;margin:0;padding:6px"></td></tr>';
+    }).join('');
+    h += '<div class="card"><div style="display:flex;justify-content:space-between;gap:8px"><b>' + esc(a.nome) + '</b>' + aBadge(a.tipo) + '</div>' +
+      '<p style="margin:4px 0"><b>' + mdData(a.data) + '</b> · ' + esc(a.situacao || '') + '</p>' +
+      '<p class="muted" style="margin:0 0 6px">Motivo: ' + esc(a.motivo || '—') + '</p>' +
+      '<table style="width:100%;border-collapse:collapse;font-size:13px"><thead><tr><th style="text-align:left">Marcação</th><th>No espelho</th><th>Pedido</th><th>Vai ficar</th></tr></thead><tbody>' + linhas + '</tbody></table>' +
+      '<p class="muted" style="font-size:12px;margin:6px 0 0">Complete os horários que faltarem (ex.: volta do almoço) antes de aprovar.</p>' +
+      '<label>Resposta ao funcionário (opcional)</label><input id="aj-r-' + i + '" placeholder="Ex.: aprovado conforme RDO">' +
+      '<div style="display:flex;gap:8px">' + tBtn('✅ Aprovar', 'tAjusteDecidir(' + i + ',true)', 'lar') + tBtn('✖️ Recusar', 'tAjusteDecidir(' + i + ',false)', 'sec') + '</div></div>';
+  });
+  var feitas = l.filter(function (a) { return a.status !== 'Pendente'; });
+  if (feitas.length) h += '<div class="card"><h2 style="margin-top:0">Decididas (últimos 30 dias)</h2><ul class="lista">' + feitas.map(function (a) {
+    return '<li style="display:block"><div style="display:flex;justify-content:space-between;gap:8px"><b>' + esc(a.nome) + ' · ' + mdData(a.data) + '</b>' + aBadge(a.status) + '</div><span class="muted" style="font-size:13px">' + esc(a.tipo) + (a.resposta ? ' · ' + esc(a.resposta) : '') + '</span></li>';
+  }).join('') + '</ul></div>';
+  if (er && er.length) {
+    var ep = er.filter(function (x) { return !x.resolvido; }).length;
+    h += '<div class="card"><h2 style="margin-top:0">Envios recusados' + (ep ? ' (' + ep + ' sem resolver)' : '') + '</h2><p class="muted" style="font-size:12px;margin:0 0 6px">O que o funcionário tentou mandar pelo app e o sistema não aceitou.</p><ul class="lista">' + er.map(function (x) {
+      return '<li style="display:block"><div style="display:flex;justify-content:space-between;gap:8px"><b>' + esc(x.nome) + '</b>' + aBadge(x.resolvido ? 'Resolvido' : 'Pendente') + '</div><span class="muted" style="font-size:13px">' + esc(x.resumo) + '</span><br><span style="font-size:13px;color:var(--erro)">' + esc(x.erro) + '</span>' + (x.tentativas > 1 ? '<span class="muted" style="font-size:12px"> · ' + x.tentativas + ' tentativas</span>' : '') + '</li>';
+    }).join('') + '</ul></div>';
+  }
+  h += tBtn('🔄 Atualizar', "tLimpa('ajustes');tLimpa('envErros');render()", 'sec');
+  $('tela').innerHTML = h;
+}
+function tAjusteDecidir(i, aprovar) {
+  var a = T.ajustes[i]; if (!a) return;
+  var hor = T_ROT_HORAS.map(function (x, j) { return $('aj-' + i + '-' + j).value || ''; });
+  var resp = $('aj-r-' + i).value || '';
+  if (!aprovar && !resp && !confirm('Recusar sem escrever uma resposta ao funcionário?')) return;
+  tFn('appAdminDecidirAjuste', [a.id, aprovar, resp, hor], aprovar ? 'Aprovando...' : 'Recusando...').then(function () {
+    tLimpa('ajustes'); tLimpa('envErros'); tLimpa('esp_'); tLimpa('freq_'); render();
+  }).catch(function () {});
+}
+T_ROTAS.tAjustes = tTelaAjustes;
