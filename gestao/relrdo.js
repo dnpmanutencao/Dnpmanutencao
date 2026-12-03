@@ -6,6 +6,25 @@ function rrBr(iso) { return iso ? iso.slice(0, 10).split('-').reverse().join('/'
 function rrSemana(iso) { var d = new Date(iso + 'T12:00:00'); return isNaN(d) ? '' : ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'][d.getDay()]; }
 function rrFotoUrl(f, w) { return f.id ? 'https://drive.google.com/thumbnail?id=' + encodeURIComponent(f.id) + '&sz=w' + (w || 480) : (f.url || ''); }
 
+// Horas: executadas = calculadas pelos horários de entrada/saída do RDO; apontadas = lançadas no RDO (normais + 50% + 100%).
+function rrMin(t) { var m = /^(\d{1,2}):(\d{2})/.exec(String(t || '')); return m ? Number(m[1]) * 60 + Number(m[2]) : null; }
+function rrExec(m) {
+  var tot = 0, ok = false;
+  [['entrada1', 'saida1'], ['entrada2', 'saida2'], ['entrada3', 'saida3']].forEach(function (p) {
+    var a = rrMin(m[p[0]]), b = rrMin(m[p[1]]); if (a == null || b == null) return;
+    if (b < a) b += 1440; tot += b - a; ok = true;
+  });
+  return ok ? tot / 60 : null;
+}
+function rrNum(v) { if (v === null || v === undefined || v === '') return null; if (typeof v === 'string' && v.indexOf(':') >= 0) { var x = rrMin(v); return x == null ? null : x / 60; } var n = Number(String(v).replace(',', '.')); return isNaN(n) ? null : n; }
+function rrApont(m) {
+  var n = rrNum(m.horasNormais), e5 = rrNum(m.horasExtra50), e1 = rrNum(m.horasExtra100);
+  if (n != null || e5 != null || e1 != null) return { tot: (n || 0) + (e5 || 0) + (e1 || 0), n: n || 0, e50: e5 || 0, e100: e1 || 0 };
+  var t = ['horasApontadas', 'totalHoras', 'horasTotais', 'horasTrabalhadas', 'horas'].map(function (k) { return rrNum(m[k]); }).filter(function (x) { return x != null; })[0];
+  return t != null ? { tot: t } : null;
+}
+function rrHM(h) { if (h == null) return '—'; var mi = Math.round(h * 60); return Math.floor(mi / 60) + ':' + ('0' + (mi % 60)).slice(-2); }
+
 function tTelaRelRdo() {
   var p = T.proj; if (!p) return gIr('tObras');
   var l = tCarrega('diar_' + p.id, 'listarDiariosObra', [p.id], 'tRelRdo');
@@ -61,16 +80,25 @@ function rrGerar() {
     .sort(function (a, b) { return rrIso(a) < rrIso(b) ? -1 : rrIso(a) > rrIso(b) ? 1 : (Number(a.numero) || 0) - (Number(b.numero) || 0); });
   if (!l.length) return aviso('Nenhum RDO nesse período.', 'err');
   var max = RR.fotos === 'todas' ? 999 : Number(RR.fotos);
-  var nFotos = 0, homensDia = 0, chuva = 0;
+  var nFotos = 0, homensDia = 0, chuva = 0, totExec = 0, totApont = 0, temApont = false, porFunc = {};
   var blocos = l.map(function (d) {
     var iso = rrIso(d), eq = d.maoDeObra || [];
     homensDia += eq.length; if (/chuv|impratic/i.test(d.clima || '')) chuva++;
     var fotos = (d.fotos || []).filter(function (f) { return !RR.soMed || f.medicao !== false; });
     var total = fotos.length; fotos = fotos.slice(0, max); nFotos += fotos.length;
+    var dExec = 0, dApont = 0, dTemA = false;
     var equipe = eq.map(function (m) {
-      var hr = [m.entrada1 && m.saida1 ? m.entrada1 + '–' + m.saida1 : '', m.entrada2 && m.saida2 ? m.entrada2 + '–' + m.saida2 : ''].filter(Boolean).join(' / ');
-      return '<div>' + esc(m.nomeFuncionario || m.nome || '') + (hr ? ' <span class="cz">' + esc(hr) + '</span>' : '') + '</div>';
+      var hr = [['entrada1', 'saida1'], ['entrada2', 'saida2'], ['entrada3', 'saida3']].filter(function (p) { return m[p[0]] && m[p[1]]; }).map(function (p) { return m[p[0]] + '–' + m[p[1]]; }).join(' / ');
+      var ex = rrExec(m), ap = rrApont(m), nome = m.nomeFuncionario || m.nome || '';
+      var f = porFunc[nome] || (porFunc[nome] = { nome: nome, funcao: m.funcao || m.nomeFuncao || m.cargo || '', dias: 0, ex: 0, ap: 0, n: 0, e50: 0, e100: 0, temA: false });
+      f.dias++; if (ex != null) { f.ex += ex; dExec += ex; }
+      if (ap) { f.ap += ap.tot; f.n += ap.n || 0; f.e50 += ap.e50 || 0; f.e100 += ap.e100 || 0; f.temA = dTemA = temApont = true; dApont += ap.tot; }
+      var det = ap && (ap.e50 || ap.e100) ? '<div class="cz" style="font-size:8px">N ' + rrHM(ap.n) + (ap.e50 ? ' · 50% ' + rrHM(ap.e50) : '') + (ap.e100 ? ' · 100% ' + rrHM(ap.e100) : '') + '</div>' : '';
+      return '<tr><td>' + esc(nome) + (m.funcao ? '<div class="cz" style="font-size:8px">' + esc(m.funcao) + '</div>' : '') + '</td><td class="cz">' + esc(hr || '—') + '</td><td class="n">' + rrHM(ex) + '</td><td class="n">' + (ap ? rrHM(ap.tot) : '—') + det + '</td></tr>';
     }).join('');
+    totExec += dExec; totApont += dApont;
+    if (equipe) equipe = '<table class="eqt"><thead><tr><th>Profissional</th><th>Horário</th><th class="n">Exec.</th><th class="n">Apont.</th></tr></thead><tbody>' + equipe +
+      '<tr class="tt"><td colspan="2">Total do dia</td><td class="n">' + rrHM(dExec) + '</td><td class="n">' + (dTemA ? rrHM(dApont) : '—') + '</td></tr></tbody></table>';
     var etapas = (d.etapas || []).map(function (e) { return esc(e.nomeEtapa || e.descricao || '') + (e.percentualAcumulado != null ? ' (' + esc(mVal('percentual', e.percentualAcumulado)) + '%)' : ''); }).join(' · ');
     return '<div class="rdo">' +
       '<div class="rdo-h"><b>RDO nº ' + esc(d.numero) + '</b><span>' + rrSemana(iso) + ', ' + rrBr(iso) + '</span><span>Clima: ' + esc(d.clima || '-') + '</span><span>Efetivo: ' + (eq.length || esc(d.efetivo || '-')) + '</span>' + (d.ehFeriado ? '<span class="tag">Dom./feriado</span>' : '') + '</div>' +
@@ -92,15 +120,19 @@ function rrGerar() {
     '#rr-print .cab{background:' + NAV + ';border-bottom:3px solid ' + LAR + ';display:flex;align-items:center;justify-content:space-between;padding:6px 12px;margin-bottom:8px}' +
     '#rr-print .cab .t{color:#fff;font-size:14px;font-weight:bold}#rr-print .cab .t small{display:block;font-size:10px;font-weight:normal;color:#ffb27a}#rr-print .cab img{height:58px}' +
     '#rr-print .rod{background:' + NAV + ';color:#fff;font-size:8.5px;text-align:center;padding:4px;margin-top:8px}' +
-    '#rr-print .res{display:grid;grid-template-columns:repeat(4,1fr);border:1px solid #c9ced6;margin-bottom:8px}#rr-print .res div{padding:4px 6px;border-right:1px solid #c9ced6}#rr-print .res div:last-child{border:0}' +
+    '#rr-print .res{display:grid;grid-template-columns:repeat(6,1fr);border:1px solid #c9ced6;margin-bottom:8px}#rr-print .res div{padding:4px 6px;border-right:1px solid #c9ced6}#rr-print .res div:last-child{border:0}' +
     '#rr-print .res b{display:block;font-size:13px;color:' + NAV + '}#rr-print .inf{display:grid;grid-template-columns:1fr 1fr;gap:2px 16px;margin-bottom:6px}' +
     '#rr-print .rdo{border:1px solid #c9ced6;border-left:4px solid ' + LAR + ';margin-bottom:6px;break-inside:avoid;page-break-inside:avoid}' +
     '#rr-print .rdo-h{background:#eef1f5;display:flex;gap:14px;align-items:center;padding:3px 8px;flex-wrap:wrap}#rr-print .rdo-h b{color:' + NAV + ';font-size:11.5px}' +
     '#rr-print .tag{background:' + LAR + ';color:#fff;border-radius:8px;padding:0 6px;font-size:9px}' +
-    '#rr-print .rdo-c{display:grid;grid-template-columns:1fr 52mm;gap:8px;padding:4px 8px}#rr-print .rot{font-size:8.5px;text-transform:uppercase;color:#5f6b7a;font-weight:bold;letter-spacing:.3px}' +
+    '#rr-print .rdo-c{display:grid;grid-template-columns:1fr 92mm;gap:8px;padding:4px 8px}#rr-print .rot{font-size:8.5px;text-transform:uppercase;color:#5f6b7a;font-weight:bold;letter-spacing:.3px}' +
     '#rr-print .txt{white-space:pre-line}#rr-print .eq{font-size:9.5px;border-left:1px solid #e1e5ea;padding-left:8px}#rr-print .cz{color:#777}' +
     '#rr-print .ft{display:grid;grid-template-columns:repeat(6,1fr);gap:3px;padding:0 8px 6px}#rr-print .ft img{width:100%;aspect-ratio:4/3;object-fit:cover;border:1px solid #ddd;background:#f2f2f2}' +
     '#rr-print .vis{display:grid;grid-template-columns:1.4fr 1.6fr 1fr;gap:12px;padding:16px 8px 5px;border-top:1px dashed #c9ced6;font-size:9px;color:#5f6b7a}#rr-print .vis div{border-top:1px solid #000;padding-top:2px}#rr-print .vis b{color:#111}' +
+    '#rr-print table.eqt{width:100%;border-collapse:collapse;margin-top:2px}#rr-print table.eqt th{font-size:8px;text-transform:uppercase;color:#5f6b7a;text-align:left;border-bottom:1px solid #c9ced6;padding:1px 3px}' +
+    '#rr-print table.eqt td{padding:2px 3px;border-bottom:1px solid #eef1f5;vertical-align:top}#rr-print .n{text-align:right;white-space:nowrap}#rr-print tr.tt td{font-weight:bold;border-top:1px solid #c9ced6;border-bottom:0}' +
+    '#rr-print .hf{break-inside:avoid;page-break-inside:avoid;margin-top:8px}#rr-print table.hft{width:100%;border-collapse:collapse}#rr-print table.hft th{background:#011224;color:#fff;font-size:9px;padding:3px 5px;text-align:left}' +
+    '#rr-print table.hft td{border:1px solid #c9ced6;padding:3px 5px}#rr-print table.hft tr.tt td{font-weight:bold;background:#eef1f5}' +
     '#rr-print .ass{break-inside:avoid;page-break-inside:avoid;border:1px solid #c9ced6;margin-top:10px;padding:8px 10px}' +
     '#rr-print .ass .cols{display:grid;grid-template-columns:1fr 1fr;gap:28px;margin-top:34px}#rr-print .ass .ln{border-top:1px solid #000;padding-top:3px;text-align:center}' +
     '#rr-print .ass .dados{display:grid;grid-template-columns:2fr 1.3fr 1fr;gap:10px;margin-top:14px}#rr-print .ass .dados div{border-bottom:1px solid #000;padding-bottom:12px;font-size:9px;color:#5f6b7a}' +
@@ -111,7 +143,12 @@ function rrGerar() {
   var cab = '<div class="cab"><div class="t">RELATÓRIO DIÁRIO DE OBRA — CONSOLIDADO<small>Período de ' + rrBr(RR.de) + ' a ' + rrBr(RR.ate) + '</small></div><img src="logo-dnp.jpg" alt="DNP"></div>';
   var rod = '<div class="rod">DNP MANUTENÇÃO E MONTAGENS INDUSTRIAIS · www.dnpmanutencao.com.br · Emitido em ' + rrBr(dataIso(Date.now())) + '</div>';
   var topo = '<div class="inf"><div><span class="rot">Obra</span><br><b>' + esc(p.nome) + '</b></div><div><span class="rot">Contratante</span><br><b>' + esc(RR.empresa || o.clienteNome || o.nomeCliente || '—') + '</b></div></div>' +
-    '<div class="res"><div>RDOs<b>' + l.length + '</b></div><div>Dias com chuva<b>' + chuva + '</b></div><div>Homens-dia<b>' + homensDia + '</b></div><div>Fotos<b>' + nFotos + '</b></div></div>';
+    '<div class="res"><div>RDOs<b>' + l.length + '</b></div><div>Dias com chuva<b>' + chuva + '</b></div><div>Homens-dia<b>' + homensDia + '</b></div><div>Horas executadas<b>' + rrHM(totExec) + '</b></div><div>Horas apontadas<b>' + (temApont ? rrHM(totApont) : '—') + '</b></div><div>Fotos<b>' + nFotos + '</b></div></div>';
+  var fl = Object.keys(porFunc).map(function (k) { return porFunc[k]; }).sort(function (a, b) { return a.nome.localeCompare(b.nome); });
+  var hf = fl.length ? '<div class="hf"><div class="rot" style="margin-bottom:3px">Resumo de horas por profissional no período</div><table class="hft"><thead><tr><th>Profissional</th><th>Função</th><th class="n">Dias</th><th class="n">H. executadas</th><th class="n">H. apontadas</th><th class="n">Normais</th><th class="n">Extra 50%</th><th class="n">Extra 100%</th></tr></thead><tbody>' +
+    fl.map(function (f) { return '<tr><td>' + esc(f.nome) + '</td><td>' + esc(f.funcao || '—') + '</td><td class="n">' + f.dias + '</td><td class="n">' + rrHM(f.ex) + '</td><td class="n">' + (f.temA ? rrHM(f.ap) : '—') + '</td><td class="n">' + (f.temA ? rrHM(f.n) : '—') + '</td><td class="n">' + (f.temA ? rrHM(f.e50) : '—') + '</td><td class="n">' + (f.temA ? rrHM(f.e100) : '—') + '</td></tr>'; }).join('') +
+    '<tr class="tt"><td colspan="2">Total</td><td class="n">' + homensDia + '</td><td class="n">' + rrHM(totExec) + '</td><td class="n">' + (temApont ? rrHM(totApont) : '—') + '</td><td class="n">' + (temApont ? rrHM(fl.reduce(function (s, f) { return s + f.n; }, 0)) : '—') + '</td><td class="n">' + (temApont ? rrHM(fl.reduce(function (s, f) { return s + f.e50; }, 0)) : '—') + '</td><td class="n">' + (temApont ? rrHM(fl.reduce(function (s, f) { return s + f.e100; }, 0)) : '—') + '</td></tr></tbody></table>' +
+    '<div class="cz" style="font-size:8.5px;margin-top:2px">Executadas: calculadas pelos horários de entrada e saída do RDO (sem o intervalo). Apontadas: horas lançadas no RDO (normais + extras 50% e 100%).</div></div>' : '';
   var ass = '<div class="ass"><div class="rot">Aprovação</div><div style="margin-top:3px">Declaro que conferi os ' + l.length + ' relatório(s) diário(s) de obra acima, referentes ao período de <b>' + rrBr(RR.de) + '</b> a <b>' + rrBr(RR.ate) + '</b>, e que as atividades descritas correspondem ao que foi executado.</div>' +
     (RR.obs ? '<div style="margin-top:4px"><b>Obs.:</b> ' + esc(RR.obs) + '</div>' : '') +
     '<div class="dados"><div>Nome do aprovador<br><b style="color:#111;font-size:10.5px">' + esc(RR.aprovador) + '</b></div><div>Cargo<br><b style="color:#111;font-size:10.5px">' + esc(RR.cargo) + '</b></div><div>Data<br>&nbsp;&nbsp;&nbsp;&nbsp;/&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;/</div></div>' +
@@ -124,7 +161,7 @@ function rrGerar() {
     '<button style="background:#ddd;color:#000" onclick="document.getElementById(\'rr-print\').remove()">Fechar</button>' +
     '<div class="st" id="rr-st">' + (nFotos ? 'Carregando fotos 0/' + nFotos + '... espere terminar antes de imprimir.' : 'Pronto para imprimir.') + '</div></div>' +
     '<div class="pg"><table class="mold"><thead><tr><td>' + cab + '</td></tr></thead><tfoot><tr><td>' + rod + '</td></tr></tfoot><tbody><tr><td>' +
-    topo + blocos + ass + '</td></tr></tbody></table></div>';
+    topo + blocos + hf + ass + '</td></tr></tbody></table></div>';
   document.body.appendChild(el);
 }
 function rrFotoOk(err) {
