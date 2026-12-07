@@ -6,10 +6,12 @@
   <?!= include('Estilos'); ?>
 </head>
 <body>
+  <div id="ponte-carregando"></div>
 
   <div id="tela-login">
     <div class="cartao-login">
-      <h1>DNP - Manutenção e Instalação Industrial</h1>
+      <div class="login-marca"><img src="https://dnpmanutencao.github.io/Dnpmanutencao/sistema/logo-dnp.jpg" alt="DNP"></div>
+      <h1>Entrar no sistema</h1>
       <p class="subtitulo">Sistema de Gestão &mdash; acesso restrito</p>
       <div id="login-erro" class="mensagem-erro"></div>
       <form id="form-login">
@@ -26,7 +28,7 @@
     <div class="layout">
       <div class="overlay-menu" id="overlay-menu" onclick="fecharMenuMobile()"></div>
       <aside class="barra-lateral" id="barra-lateral">
-        <div class="logo">DNP<span>Manutenção e Instalação Industrial</span></div>
+        <div class="logo"><img src="https://dnpmanutencao.github.io/Dnpmanutencao/sistema/logo-marca.png" alt="DNP"><span>Sistema de Gestão</span></div>
         <nav class="menu" id="menu-nav"></nav>
       </aside>
       <div class="area-principal">

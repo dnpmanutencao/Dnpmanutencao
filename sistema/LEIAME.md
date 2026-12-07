@@ -21,11 +21,17 @@ não mudaram. O link antigo do Apps Script continua funcionando em paralelo.
 O login é o mesmo do sistema (e-mail e senha). As permissões de cada usuário são checadas no servidor,
 dentro de cada função, do mesmo jeito que no Apps Script.
 
+## Visual novo e orçamento rápido também no Apps Script
+
+`tema.css`, `shell.js` e `orcamento-rapido.js` são as fontes. O `sincronizar.py` coloca o conteúdo deles
+no fim de `servidor/Estilos.html` e `servidor/AppJS.html` (entre os marcadores WEB:INICIO/WEB:FIM) e
+ajusta o logo no `servidor/Index.html`. Assim as duas versões (Apps Script e GitHub) ficam iguais.
+
 ## Quando mudar o sistema
 
 1. Altere o código no Apps Script (ou em `servidor/` e envie com `clasp push`).
 2. Mantenha `servidor/` igual ao Apps Script (`clasp pull` dentro de `servidor/`).
-3. Rode `python3 sistema/build.py` e faça o commit do `index.html` gerado.
+3. Rode `python3 sistema/sincronizar.py && python3 sistema/build.py` e faça o commit do `index.html` gerado.
 4. Se mudou algum `.gs`, crie uma nova versão na implantação do Apps Script (Implantar → Gerenciar implantações → editar → Nova versão), sem trocar a URL.
 
 ## Observações
