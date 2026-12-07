@@ -50,12 +50,12 @@ def main():
     html = html.replace('<div class="cartao-login">',
                         '<div class="cartao-login">\n      <div class="login-marca"><img src="logo-dnp.jpg" alt="DNP"></div>', 1)
     html = html.replace('<div class="logo">DNP<span>Manutenção e Instalação Industrial</span></div>',
-                        '<div class="logo"><img src="logo-dnp.jpg" alt="DNP"><span>Sistema de Gestão</span></div>', 1)
+                        '<div class="logo"><img src="logo-marca.png" alt="DNP"><span>Sistema de Gestão</span></div>', 1)
     html = html.replace('<h1>DNP - Manutenção e Instalação Industrial</h1>', '<h1>Entrar no sistema</h1>', 1)
     html = html.replace('<body>', '<body>\n  <div id="ponte-carregando"></div>', 1)
     # ícone que faltava no menu (EPI / Treinamentos)
     _a, _b, _c = html.rpartition('</body>')
-    html = _a + '<script>if (typeof ICONES_MODULOS === "object" && !ICONES_MODULOS.epi) ICONES_MODULOS.epi = \'<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path></svg>\';</script>\n</body>' + _c
+    html = _a + '<script src="shell.js"></script>\n<script src="orcamento-rapido.js"></script>\n<script>if (typeof ICONES_MODULOS === "object" && !ICONES_MODULOS.epi) ICONES_MODULOS.epi = \'<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path></svg>\';</script>\n</body>' + _c
 
     destino = os.path.join(AQUI, 'index.html')
     with open(destino, 'w', encoding='utf-8') as f:

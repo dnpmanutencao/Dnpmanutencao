@@ -13,6 +13,8 @@ não mudaram. O link antigo do Apps Script continua funcionando em paralelo.
 | `servidor/` | Cópia completa do projeto do Apps Script (`.gs`, `.html`, `appsscript.json`, `.clasp.json`). |
 | `ponte.js` | Recria o `google.script.run`: cada chamada da tela vira um POST para a implantação do Apps Script, pelas rotas que o app Gestão já usa (`gLogin` para entrar e `sistema` para as funções). |
 | `tema.css` | Visual no padrão do app DNP Gestão (azul-marinho #0B1A2E e laranja #F07C00). |
+| `shell.js` | Menu agrupado (Comercial, Operação, Gestão), barra superior com a tela atual, avatar e data. |
+| `orcamento-rapido.js` | Orçamento: BDI e venda unitária digitáveis na tabela (um recalcula o outro, Enter salva e desce), resumo fixo com "Preço total desejado" e "Lucro para todos os itens". Ajusta só o lucro de cada item; imposto e taxas ficam iguais. |
 | `build.py` | Junta o `servidor/Index.html` com os arquivos incluídos e gera o `index.html`. |
 | `index.html` | Gerado pelo `build.py`. Não edite à mão. |
 
