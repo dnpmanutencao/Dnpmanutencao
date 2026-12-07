@@ -1,0 +1,324 @@
+<script>
+  var SOC_ABA_ATIVA = 'resumo';
+  var SOC_SOCIOS_CACHE = [];
+  var SOC_MOVIMENTACOES_CACHE = [];
+  var SOC_ABRIR_MOVIMENTACAO_TIPO = null;
+
+  function renderizarModuloSocios(conteudo) {
+    conteudo.innerHTML =
+      '<h2>Sócios</h2>' +
+      '<div class="sub-tabs" id="soc-subtabs">' +
+      '<button class="sub-tab ativo" data-tab="resumo" onclick="mudarAbaSocios_(\'resumo\')">Resumo</button>' +
+      '<button class="sub-tab" data-tab="socios" onclick="mudarAbaSocios_(\'socios\')">Cadastro</button>' +
+      '<button class="sub-tab" data-tab="movimentacoes" onclick="mudarAbaSocios_(\'movimentacoes\')">Aportes e Retiradas</button>' +
+      '</div><div id="soc-subconteudo">Carregando...</div>';
+    mudarAbaSocios_('resumo');
+  }
+
+  function mudarAbaSocios_(aba) {
+    SOC_ABA_ATIVA = aba;
+    Array.prototype.forEach.call(document.querySelectorAll('#soc-subtabs .sub-tab'), function (b) {
+      b.classList.toggle('ativo', b.dataset.tab === aba);
+    });
+    document.getElementById('soc-subconteudo').innerHTML = 'Carregando...';
+    if (aba === 'resumo') carregarResumoSocios_();
+    else if (aba === 'socios') carregarSocios_();
+    else if (aba === 'movimentacoes') carregarMovimentacoesSocios_();
+  }
+
+  // ---------- Resumo ----------
+
+  function carregarResumoSocios_() {
+    google.script.run
+      .withSuccessHandler(desenharResumoSocios_)
+      .withFailureHandler(mostrarErroGeral)
+      .obterResumoSocios(ESTADO.token);
+  }
+
+  function desenharResumoSocios_(r) {
+    var podeCriar = ESTADO.usuario.permissoes.socios.criar;
+
+    if (r.socios.length === 0) {
+      document.getElementById('soc-subconteudo').innerHTML =
+        '<div class="cartao" style="text-align:center; padding:36px 20px;">' +
+        '<p style="font-size:15px; margin-top:0;">Nenhum sócio cadastrado ainda.</p>' +
+        '<p style="color:var(--texto-suave); font-size:13px;">Cadastre os sócios da empresa (com o % de participação combinado) para começar a controlar aportes, retiradas e pró-labore de cada um.</p>' +
+        (podeCriar ? '<button class="botao-primario" style="width:auto;" onclick="mudarAbaSocios_(\'socios\')">Cadastrar sócios agora</button>' : '') +
+        '</div>';
+      return;
+    }
+
+    var cartao = function (titulo, valor, cor) {
+      return '<div class="cartao" style="flex:1; min-width:200px;"><p style="margin:0; color:var(--texto-suave); font-size:13px;">' + titulo + '</p>' +
+        '<p style="margin:6px 0 0; font-size:22px; font-weight:bold;' + (cor ? ' color:' + cor + ';' : '') + '">' + formatarMoeda(valor) + '</p></div>';
+    };
+
+    var html = '<div style="display:flex; gap:14px; flex-wrap:wrap; margin-bottom:14px;">' +
+      cartao('Capital social total aportado', r.capitalSocialTotal) +
+      cartao('Capital líquido em caixa hoje', r.capitalLiquidoTotal, r.capitalLiquidoTotal >= 0 ? 'var(--sucesso)' : 'var(--erro)') +
+      cartao('Total já retirado / pró-labore', r.totalRetiradoGeral) +
+      '</div>';
+
+    if (Math.round(r.percentualParticipacaoTotal) !== 100) {
+      html += '<div class="cartao" style="border-left:3px solid var(--laranja); margin-bottom:14px;">' +
+        '<strong>Atenção:</strong> a soma das participações combinadas está em ' + r.percentualParticipacaoTotal + '% (deveria fechar em 100%). Confira o cadastro dos sócios.' +
+        '</div>';
+    }
+
+    html += '<div style="display:flex; gap:8px; margin-bottom:14px; flex-wrap:wrap;">' +
+      '<button class="botao-primario" style="width:auto;" onclick="irParaMovimentacaoSocio_(\'Aporte\')">+ Registrar Aporte</button>' +
+      '<button class="botao-secundario" onclick="irParaMovimentacaoSocio_(\'Retirada\')">+ Registrar Retirada</button>' +
+      '<button class="botao-secundario" onclick="irParaMovimentacaoSocio_(\'ProLabore\')">+ Registrar Pró-labore</button>' +
+      '</div>';
+
+    html += '<p style="color:var(--texto-suave); font-size:13px;">Participação combinada x % que cada sócio realmente representa do capital líquido em caixa hoje — ajuda a ver se algum sócio aportou menos (ou mais) do que sua participação combinada.</p>';
+    html += '<div style="display:flex; flex-direction:column; gap:10px;">';
+    r.socios.forEach(function (s) {
+      var desbalanceado = Math.abs(s.percentualParticipacao - s.percentualCapitalReal) >= 10;
+      html += '<div class="cartao">' +
+        '<div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">' +
+        '<strong>' + escaparHtml(s.nome) + '</strong>' +
+        '<span class="selo ' + (s.ativo ? 'selo-ativo' : 'selo-inativo') + '">' + (s.ativo ? 'Ativo' : 'Inativo') + '</span>' +
+        '</div>' +
+        '<div style="display:flex; gap:20px; flex-wrap:wrap; margin:8px 0; font-size:13px;">' +
+        '<span>Aportado: <strong>' + formatarMoeda(s.totalAportado) + '</strong></span>' +
+        '<span>Retirado: <strong>' + formatarMoeda(s.totalRetirado) + '</strong></span>' +
+        '<span>Pró-labore: <strong>' + formatarMoeda(s.totalProLabore) + '</strong></span>' +
+        '<span>Saldo atual: <strong style="color:' + (s.saldoAtual >= 0 ? 'var(--sucesso)' : 'var(--erro)') + ';">' + formatarMoeda(s.saldoAtual) + '</strong></span>' +
+        '</div>' +
+        desenharBarraComparativa_(s.percentualParticipacao, s.percentualCapitalReal, desbalanceado) +
+        '</div>';
+    });
+    html += '</div>';
+
+    document.getElementById('soc-subconteudo').innerHTML = html;
+  }
+
+  function desenharBarraComparativa_(percentualCombinado, percentualReal, desbalanceado) {
+    var corReal = desbalanceado ? 'var(--laranja)' : 'var(--sucesso)';
+    return '<div style="font-size:12px; color:var(--texto-suave); margin-bottom:3px;">Participação combinada: ' + percentualCombinado + '% &nbsp;|&nbsp; % do capital líquido hoje: <strong style="color:' + corReal + ';">' + percentualReal + '%</strong></div>' +
+      '<div style="position:relative; height:16px; background:#eef1f4; border-radius:8px; overflow:hidden;">' +
+      '<div style="position:absolute; top:0; left:0; height:100%; width:' + Math.min(100, percentualReal) + '%; background:' + corReal + ';"></div>' +
+      '<div style="position:absolute; top:0; left:' + Math.min(100, percentualCombinado) + '%; height:100%; width:2px; background:#2c3e50;"></div>' +
+      '</div>';
+  }
+
+  function irParaMovimentacaoSocio_(tipo) {
+    SOC_ABRIR_MOVIMENTACAO_TIPO = tipo;
+    mudarAbaSocios_('movimentacoes');
+  }
+
+  // ---------- Cadastro de Sócios ----------
+
+  function carregarSocios_() {
+    google.script.run
+      .withSuccessHandler(desenharListaSocios_)
+      .withFailureHandler(mostrarErroGeral)
+      .listarSocios(ESTADO.token);
+  }
+
+  function desenharListaSocios_(lista) {
+    SOC_SOCIOS_CACHE = lista;
+    var podeCriar = ESTADO.usuario.permissoes.socios.criar;
+    var html = '';
+    if (podeCriar) {
+      html += '<div class="barra-acoes"><button class="botao-primario" style="width:auto;" onclick="abrirNovoSocio_()">+ Novo Sócio</button></div><div id="socio-form"></div>';
+    }
+    html += '<div class="cartao"><div style="overflow-x:auto;"><table><thead><tr><th>Nome</th><th>% Participação</th><th>Entrada</th><th>Saldo Atual</th><th>Status</th>' +
+      (podeCriar ? '<th></th>' : '') + '</tr></thead><tbody>';
+    lista.forEach(function (s) {
+      html += '<tr>' +
+        '<td>' + escaparHtml(s.nome) + '</td>' +
+        '<td>' + s.percentualParticipacao + '%</td>' +
+        '<td>' + formatarDataBrCliente_(s.dataEntrada) + '</td>' +
+        '<td style="color:' + (s.saldoAtual >= 0 ? 'var(--sucesso)' : 'var(--erro)') + '; font-weight:bold;">' + formatarMoeda(s.saldoAtual) + '</td>' +
+        '<td><span class="selo ' + (s.ativo ? 'selo-ativo' : 'selo-inativo') + '">' + (s.ativo ? 'Ativo' : 'Inativo') + '</span></td>';
+      if (podeCriar) {
+        html += '<td style="white-space:nowrap;"><button class="botao-secundario" onclick="editarSocioClick_(\'' + s.id + '\')">Editar</button> ' +
+          '<button class="' + (s.ativo ? 'botao-perigo' : 'botao-primario') + '" style="width:auto;" onclick="alternarStatusSocio_(\'' + s.id + '\', ' + (!s.ativo) + ')">' +
+          (s.ativo ? 'Desativar' : 'Ativar') + '</button></td>';
+      }
+      html += '</tr>';
+    });
+    if (lista.length === 0) html += '<tr><td colspan="6">Nenhum sócio cadastrado.</td></tr>';
+    html += '</tbody></table></div></div>';
+    document.getElementById('soc-subconteudo').innerHTML = html;
+  }
+
+  function abrirNovoSocio_(socio) {
+    var editando = !!socio;
+    var v = editando ? socio : { nome: '', percentualParticipacao: '', dataEntrada: new Date().toISOString().slice(0, 10) };
+    var container = document.getElementById('socio-form');
+    container.innerHTML = '<div class="cartao" style="background:#f4f6f8;">' +
+      '<h3 style="margin-top:0;">' + (editando ? 'Editar' : 'Novo') + ' Sócio</h3>' +
+      '<label>Nome</label><input type="text" id="soc-nome" value="' + escaparHtml(v.nome) + '">' +
+      '<div style="display:flex; gap:12px; flex-wrap:wrap;">' +
+      '<div style="flex:1;"><label>% de Participação (combinado entre os sócios)</label><input type="number" id="soc-percentual" min="0.01" max="100" step="0.01" value="' + v.percentualParticipacao + '"></div>' +
+      '<div style="flex:1;"><label>Data de Entrada</label><input type="date" id="soc-data-entrada" value="' + v.dataEntrada + '"></div>' +
+      '</div>' +
+      '<div id="soc-erro" class="mensagem-erro"></div>' +
+      '<button class="botao-primario" style="width:auto;" onclick="salvarSocio_(' + (editando ? '\'' + socio.id + '\'' : 'null') + ')">Salvar</button> ' +
+      '<button class="botao-secundario" onclick="document.getElementById(\'socio-form\').innerHTML=\'\'">Cancelar</button>' +
+      '</div>';
+    container.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
+
+  function editarSocioClick_(id) {
+    var socio = SOC_SOCIOS_CACHE.filter(function (s) { return s.id === id; })[0];
+    abrirNovoSocio_(socio);
+  }
+
+  function salvarSocio_(socioId) {
+    var erroBox = document.getElementById('soc-erro');
+    erroBox.style.display = 'none';
+    var dados = {
+      nome: document.getElementById('soc-nome').value.trim(),
+      percentualParticipacao: document.getElementById('soc-percentual').value,
+      dataEntrada: document.getElementById('soc-data-entrada').value
+    };
+    var chamada = google.script.run
+      .withSuccessHandler(function () { mostrarAviso('Sócio salvo.', 'sucesso'); carregarSocios_(); })
+      .withFailureHandler(function (erro) {
+        erroBox.textContent = erro.message || 'Erro ao salvar.';
+        erroBox.style.display = 'block';
+      });
+    if (socioId) chamada.editarSocio(ESTADO.token, socioId, dados);
+    else chamada.criarSocio(ESTADO.token, dados);
+  }
+
+  function alternarStatusSocio_(id, ativo) {
+    google.script.run
+      .withSuccessHandler(function () { mostrarAviso('Status atualizado.', 'sucesso'); carregarSocios_(); })
+      .withFailureHandler(mostrarErroGeral)
+      .alternarStatusSocio(ESTADO.token, id, ativo);
+  }
+
+  // ---------- Movimentações (Aporte / Retirada / Pró-labore) ----------
+
+  function carregarMovimentacoesSocios_() {
+    google.script.run
+      .withSuccessHandler(function (socios) {
+        SOC_SOCIOS_CACHE = socios;
+        desenharFiltrosMovimentacoes_();
+        buscarMovimentacoesSocios_();
+      })
+      .withFailureHandler(mostrarErroGeral)
+      .listarSocios(ESTADO.token);
+  }
+
+  function desenharFiltrosMovimentacoes_() {
+    var podeCriar = ESTADO.usuario.permissoes.socios.criar;
+    var html = '<div class="cartao">' +
+      '<div style="display:flex; gap:12px; flex-wrap:wrap; align-items:flex-end; justify-content:space-between;">' +
+      '<div><label>Sócio</label><select id="mov-filtro-socio" onchange="buscarMovimentacoesSocios_()"><option value="">Todos</option>' +
+      SOC_SOCIOS_CACHE.map(function (s) { return '<option value="' + s.id + '">' + escaparHtml(s.nome) + '</option>'; }).join('') +
+      '</select></div>' +
+      (podeCriar ? '<button class="botao-primario" style="width:auto;" onclick="abrirNovaMovimentacaoSocio_()">+ Registrar Movimentação</button>' : '') +
+      '</div></div>' +
+      '<div id="mov-form"></div>' +
+      '<div id="mov-lista" class="cartao">Carregando...</div>';
+    document.getElementById('soc-subconteudo').innerHTML = html;
+
+    if (SOC_ABRIR_MOVIMENTACAO_TIPO) {
+      var tipoParaAbrir = SOC_ABRIR_MOVIMENTACAO_TIPO;
+      SOC_ABRIR_MOVIMENTACAO_TIPO = null;
+      if (podeCriar) abrirNovaMovimentacaoSocio_(tipoParaAbrir);
+    }
+  }
+
+  function buscarMovimentacoesSocios_() {
+    var socioId = document.getElementById('mov-filtro-socio').value;
+    google.script.run
+      .withSuccessHandler(desenharListaMovimentacoes_)
+      .withFailureHandler(mostrarErroGeral)
+      .listarMovimentacoesSocios(ESTADO.token, socioId);
+  }
+
+  function desenharListaMovimentacoes_(lista) {
+    SOC_MOVIMENTACOES_CACHE = lista;
+    var podeEditar = ESTADO.usuario.permissoes.socios.editar;
+    var html = '<div style="overflow-x:auto;"><table><thead><tr><th>Data</th><th>Sócio</th><th>Tipo</th><th>Valor</th><th>Observação</th>' +
+      (podeEditar ? '<th></th>' : '') + '</tr></thead><tbody>';
+    lista.forEach(function (m) {
+      var corTipo = m.tipo === 'Aporte' ? 'var(--sucesso)' : 'var(--erro)';
+      html += '<tr>' +
+        '<td>' + formatarDataBrCliente_(m.data) + '</td>' +
+        '<td>' + escaparHtml(m.nomeSocio) + '</td>' +
+        '<td style="color:' + corTipo + '; font-weight:bold;">' + rotuloMovimentacaoSocioCliente_(m.tipo) + '</td>' +
+        '<td>' + formatarMoeda(m.valor) + '</td>' +
+        '<td>' + escaparHtml(m.observacao || '—') + '</td>';
+      if (podeEditar) {
+        html += '<td><button class="botao-perigo" onclick="excluirMovimentacaoSocio_(\'' + m.id + '\')">Excluir</button></td>';
+      }
+      html += '</tr>';
+    });
+    if (lista.length === 0) html += '<tr><td colspan="6">Nenhuma movimentação encontrada.</td></tr>';
+    html += '</tbody></table></div>';
+    document.getElementById('mov-lista').innerHTML = html;
+  }
+
+  function rotuloMovimentacaoSocioCliente_(tipo) {
+    if (tipo === 'Aporte') return 'Aporte';
+    if (tipo === 'ProLabore') return 'Pró-labore';
+    return 'Retirada';
+  }
+
+  function abrirNovaMovimentacaoSocio_(tipoPreSelecionado) {
+    var container = document.getElementById('mov-form');
+    if (!container) return;
+    var hoje = new Date().toISOString().slice(0, 10);
+    container.innerHTML = '<div class="cartao" style="background:#f4f6f8;">' +
+      '<h3 style="margin-top:0;">Registrar Movimentação</h3>' +
+      '<div style="display:flex; gap:12px; flex-wrap:wrap;">' +
+      '<div style="flex:1;"><label>Tipo</label><select id="mov-tipo">' +
+      '<option value="Aporte"' + (tipoPreSelecionado === 'Aporte' ? ' selected' : '') + '>Aporte (sócio colocou dinheiro na empresa)</option>' +
+      '<option value="Retirada"' + (tipoPreSelecionado === 'Retirada' ? ' selected' : '') + '>Retirada</option>' +
+      '<option value="ProLabore"' + (tipoPreSelecionado === 'ProLabore' ? ' selected' : '') + '>Pró-labore</option>' +
+      '</select></div>' +
+      '<div style="flex:1;"><label>Sócio</label><select id="mov-socio">' +
+      SOC_SOCIOS_CACHE.filter(function (s) { return s.ativo; }).map(function (s) { return '<option value="' + s.id + '">' + escaparHtml(s.nome) + '</option>'; }).join('') +
+      '</select></div>' +
+      '</div>' +
+      '<div style="display:flex; gap:12px; flex-wrap:wrap;">' +
+      '<div style="flex:1;"><label>Valor</label><input type="number" id="mov-valor" min="0" step="0.01"></div>' +
+      '<div style="flex:1;"><label>Data</label><input type="date" id="mov-data" value="' + hoje + '"></div>' +
+      '</div>' +
+      '<label>Observação (opcional)</label><input type="text" id="mov-observacao">' +
+      '<div id="mov-erro" class="mensagem-erro"></div>' +
+      '<button class="botao-primario" style="width:auto;" onclick="salvarMovimentacaoSocio_()">Salvar</button> ' +
+      '<button class="botao-secundario" onclick="document.getElementById(\'mov-form\').innerHTML=\'\'">Cancelar</button>' +
+      '</div>';
+    container.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
+
+  function salvarMovimentacaoSocio_() {
+    var erroBox = document.getElementById('mov-erro');
+    erroBox.style.display = 'none';
+    var dados = {
+      tipo: document.getElementById('mov-tipo').value,
+      socioId: document.getElementById('mov-socio').value,
+      valor: document.getElementById('mov-valor').value,
+      data: document.getElementById('mov-data').value,
+      observacao: document.getElementById('mov-observacao').value.trim()
+    };
+    google.script.run
+      .withSuccessHandler(function () {
+        mostrarAviso('Movimentação registrada.', 'sucesso');
+        document.getElementById('mov-form').innerHTML = '';
+        buscarMovimentacoesSocios_();
+      })
+      .withFailureHandler(function (erro) {
+        erroBox.textContent = erro.message || 'Erro ao salvar.';
+        erroBox.style.display = 'block';
+      })
+      .registrarMovimentacaoSocio(ESTADO.token, dados);
+  }
+
+  function excluirMovimentacaoSocio_(id) {
+    if (!confirm('Excluir esta movimentação? O lançamento correspondente no Financeiro também será removido.')) return;
+    google.script.run
+      .withSuccessHandler(function () { mostrarAviso('Movimentação excluída.', 'sucesso'); buscarMovimentacoesSocios_(); })
+      .withFailureHandler(mostrarErroGeral)
+      .excluirMovimentacaoSocio(ESTADO.token, id);
+  }
+</script>

@@ -1,0 +1,300 @@
+<script>
+  // ================== FOLHA DE PAGAMENTO CLT ==================
+  var FOLHA = { mes: null, dados: null, aberto: null };
+
+  function folhaMoeda_(v) { return (Number(v) || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }); }
+
+  function folhaRenderizar_(alvo) {
+    FOLHA.mes = FOLHA.mes || freqMesAtual_();
+    var perm = ESTADO.usuario.permissoes.rh || {};
+    alvo.innerHTML =
+      '<div class="cartao"><h3 style="margin-top:0;">Folha de Pagamento</h3>' +
+      '<p style="color:var(--texto-suave); font-size:13px; margin-top:-6px;">CLT horista (vínculo Próprio): horas do espelho de ponto + DSR, HE, adicional noturno, INSS, IRRF e FGTS. Terceirizados: diárias pelo espelho (meia-diária e horas extras). Pessoa de Confiança: valor apontado nos RDOs.</p>' +
+      '<div style="display:flex; gap:8px; flex-wrap:wrap; align-items:flex-end;">' +
+      '<div><label>Mês</label><input type="month" id="folha-mes" value="' + FOLHA.mes + '" onchange="FOLHA.mes=this.value; FOLHA.sel={}; folhaCalcular_()" style="margin:0;"></div>' +
+      '<button class="botao-secundario" onclick="folhaCalcular_()">Recalcular</button>' +
+      '<button class="botao-secundario" onclick="folhaImprimirHolerites_()">Imprimir holerites</button>' +
+      (perm.editar ? '<button class="botao-secundario" onclick="folhaAbrirConfig_()">Tabelas INSS/IRRF</button>' : '') +
+      '</div></div>' +
+      '<div id="folha-config"></div><div id="folha-corpo">Carregando...</div>';
+    folhaCalcular_();
+  }
+
+  function folhaCalcular_() {
+    var c = document.getElementById('folha-corpo'); if (!c) return;
+    c.innerHTML = 'Calculando...';
+    google.script.run
+      .withSuccessHandler(function (d) { FOLHA.dados = d; folhaDesenhar_(); })
+      .withFailureHandler(mostrarErroGeral)
+      .folhaCalcularMes(ESTADO.token, FOLHA.mes);
+  }
+
+  function folhaDesenhar_() {
+    var d = FOLHA.dados, perm = ESTADO.usuario.permissoes.rh || {};
+    var tot = { b: 0, i: 0, r: 0, o: 0, l: 0, f: 0 }, pend = 0;
+    var html = '<div class="cartao"><p style="margin-top:0; color:var(--texto-suave);">' + freqMesExtenso_(FOLHA.mes) + ' · ' + d.calendario.diasUteis + ' dias úteis · ' + d.calendario.descansos + ' descansos (domingos+feriados)</p>' +
+      '<div style="overflow-x:auto;"><table><thead><tr><th><input type="checkbox" style="width:auto; margin:0;" title="Selecionar todos" onclick="folhaSelTodos_(this.checked)"></th><th>Funcionário</th><th>Tipo</th><th>Bruto</th><th>INSS</th><th>IRRF</th><th>Outros desc.</th><th>Líquido</th><th>FGTS</th><th>Situação</th><th></th></tr></thead><tbody>';
+    if (!d.itens.length) html += '<tr><td colspan="11" style="text-align:center; color:var(--texto-suave);">Nenhum funcionário com dados no mês. Gere o espelho de ponto em Frequência.</td></tr>';
+    d.itens.forEach(function (it, idx) {
+      var outros = (it.totalDescontos || 0) - (it.inss || 0) - (it.irrf || 0);
+      tot.b += it.bruto; tot.i += it.inss || 0; tot.r += it.irrf || 0; tot.o += outros; tot.l += it.liquido; tot.f += it.fgts || 0;
+      if (!it.lancado) pend++;
+      var alerta = it.tipo === 'Diaria' && !it.valorDiaria ? ' <span class="selo selo-alerta">sem valor de diária</span>' : it.tipo === 'CLT' && !it.salarioHora ? ' <span class="selo selo-alerta" title="Cadastre o salário-hora na função ou no funcionário">sem salário-hora</span>' : '';
+      html += '<tr><td><input type="checkbox" class="folha-sel" value="' + idx + '" style="width:auto; margin:0;"' + (FOLHA.sel && FOLHA.sel[idx] ? ' checked' : '') + ' onchange="FOLHA.sel = FOLHA.sel || {}; FOLHA.sel[' + idx + '] = this.checked"></td><td>' + escaparHtml(it.nome) + alerta + '</td><td>' + (it.tipo === 'CLT' ? 'CLT horista' : it.tipo === 'Diaria' ? 'Terceirizado (diária)' : escaparHtml(it.vinculo === 'Terceirizado' ? 'Terceirizado' : 'Pessoa de Confiança')) + '</td>' +
+        '<td>' + folhaMoeda_(it.bruto) + '</td><td>' + folhaMoeda_(it.inss) + '</td><td>' + folhaMoeda_(it.irrf) + '</td><td>' + folhaMoeda_(outros) + '</td>' +
+        '<td><b>' + folhaMoeda_(it.liquido) + '</b></td><td>' + folhaMoeda_(it.fgts) + '</td>' +
+        '<td>' + (it.lancado ? '<span class="selo selo-ativo">Lançada</span>' : '<span class="selo">Aberta</span>') + '</td>' +
+        '<td style="white-space:nowrap;"><button class="botao-secundario" onclick="folhaDetalhe_(' + idx + ')">' + (FOLHA.aberto === idx ? 'Fechar' : 'Detalhe') + '</button> ' +
+        '<button class="botao-secundario" onclick="folhaImprimirHolerites_(' + idx + ')">Holerite</button></td></tr>';
+      if (FOLHA.aberto === idx) html += '<tr><td colspan="11" style="background:var(--fundo-suave, #f7f7f7);">' + folhaHtmlDetalhe_(it, idx) + '</td></tr>';
+    });
+    html += '</tbody><tfoot><tr style="font-weight:bold;"><td colspan="3">Totais</td><td>' + folhaMoeda_(tot.b) + '</td><td>' + folhaMoeda_(tot.i) + '</td><td>' + folhaMoeda_(tot.r) + '</td><td>' + folhaMoeda_(tot.o) + '</td><td>' + folhaMoeda_(tot.l) + '</td><td>' + folhaMoeda_(tot.f) + '</td><td colspan="2"></td></tr></tfoot></table></div>';
+    if (perm.criar && d.itens.length) {
+      html += '<div style="display:flex; gap:8px; flex-wrap:wrap; align-items:flex-end; margin-top:12px; border-top:1px solid var(--borda, #ddd); padding-top:12px;">' +
+        '<div><label>% adiantamento (0 = sem)</label><input type="number" id="folha-pct" value="0" min="0" max="100" style="margin:0; width:110px;"></div>' +
+        '<div><label>Dia adiantamento</label><input type="number" id="folha-dia-adto" value="20" min="1" max="28" style="margin:0; width:90px;"></div>' +
+        '<div><label>Dia pagamento (mês seguinte)</label><input type="number" id="folha-dia-saldo" value="5" min="1" max="28" style="margin:0; width:90px;"></div>' +
+        '<button class="botao-primario" style="width:auto;" onclick="folhaLancar_()">Gerar folhas dos selecionados</button></div>' +
+        '<p style="font-size:12px; color:var(--texto-suave);">Marque os funcionários e clique em Gerar: as folhas abertas viram contas a pagar no Financeiro (com as guias de FGTS, INSS e IRRF) e abre o resumo de depósitos + holerites para salvar em PDF. Folhas já lançadas selecionadas só são reimpressas.</p>';
+    }
+    html += '</div>';
+    document.getElementById('folha-corpo').innerHTML = html;
+  }
+
+  function folhaDetalhe_(idx) { FOLHA.aberto = FOLHA.aberto === idx ? null : idx; folhaDesenhar_(); }
+
+  function folhaHtmlDetalhe_(it, idx) {
+    var editavel = !it.lancado && (ESTADO.usuario.permissoes.rh || {}).editar;
+    var tab = function (titulo, lista) {
+      return '<div style="flex:1; min-width:260px;"><b>' + titulo + '</b><table style="font-size:12px;">' +
+        (lista || []).map(function (x) { return '<tr><td>' + escaparHtml(x.descricao) + '</td><td style="color:var(--texto-suave);">' + escaparHtml(x.ref || '') + '</td><td style="text-align:right;">' + folhaMoeda_(x.valor) + '</td></tr>'; }).join('') + '</table></div>';
+    };
+    var html = '<div style="display:flex; gap:16px; flex-wrap:wrap;">' + tab('Proventos', it.proventos) + tab('Descontos', it.descontos) + '</div>';
+    if (it.tipo === 'CLT') {
+      var r = it.referencias || {};
+      html += '<p style="font-size:12px; margin:6px 0;">Salário-hora: ' + folhaMoeda_(it.salarioHora) + ' · Base INSS/FGTS: ' + folhaMoeda_(it.baseInss) + ' · Base IRRF: ' + folhaMoeda_(it.baseIrrf) +
+        ' · DSR: ' + (r.descansos - r.descansosPerdidos) + ' de ' + r.descansos + ' descansos' + (r.descansosPerdidos ? ' (perdidos por falta injustificada)' : '') + '</p>' +
+        (editavel ? '<label style="display:inline-block; margin-right:12px;">Periculosidade % <input type="number" step="0.01" min="0" placeholder="da função" value="' + (it.periculosidadeIndividual === null || it.periculosidadeIndividual === undefined ? '' : it.periculosidadeIndividual) + '" style="width:80px; margin:0;" onchange="folhaPericulosidade_(\'' + it.id + '\', this.value)"> <span style="font-size:11px; color:var(--texto-suave);">(vazio = usa a da função: ' + (it.periculosidade || 0) + '%)</span></label>' : '') +
+        (editavel ? '<label style="display:inline-block;">Dependentes IRRF <input type="number" min="0" value="' + (it.dependentes || 0) + '" style="width:60px; margin:0;" onchange="folhaDependentes_(\'' + it.id + '\', this.value)"></label>' : '');
+    }
+    html += '<p style="font-size:12px; margin:6px 0;">Chave PIX ' + ((ESTADO.usuario.permissoes.rh || {}).editar ? '<input type="text" value="' + escaparHtml(it.pix || '') + '" placeholder="CPF, celular, e-mail ou aleatória" style="width:260px; margin:0;" onchange="folhaPix_(\'' + it.id + '\', this.value)">' : escaparHtml(it.pix || '—')) + '</p>';
+    if (it.tipo === 'Diaria') {
+      var rf = it.referencias || {};
+      html += '<p style="font-size:12px; margin:6px 0;">' + rf.diarias + ' diária(s) · ' + rf.meias + ' meia(s)-diária(s) · ' + freqHHMM_(rf.horasExtras) + ' h a mais · ' +
+        (editavel ? 'Valor da diária <input type="number" step="0.01" value="' + (it.valorDiaria || 0) + '" style="width:100px; margin:0;" onchange="folhaDiaria_(\'' + it.id + '\', this.value)">' : 'Diária ' + folhaMoeda_(it.valorDiaria)) + '</p>';
+    }
+    html += '<div style="margin-top:8px;"><b>Lançamentos avulsos do mês</b>' + (it.avulsos || []).map(function (a) {
+      return '<div style="font-size:12px;">' + a.tipo + ': ' + escaparHtml(a.descricao) + ' — ' + folhaMoeda_(a.valor) + (a.tributavel ? ' (tributável)' : '') +
+        (editavel ? ' <a href="#" onclick="folhaExcluirAvulso_(\'' + a.id + '\'); return false;">excluir</a>' : '') + '</div>';
+    }).join('') + '</div>';
+    if (editavel) {
+      html += '<div style="display:flex; gap:6px; flex-wrap:wrap; align-items:flex-end; margin-top:6px;">' +
+        '<select id="folha-av-tipo-' + idx + '" style="margin:0; width:auto;"><option>Desconto</option><option>Provento</option></select>' +
+        '<input type="text" id="folha-av-desc-' + idx + '" placeholder="Descrição (ex.: Vale-transporte)" style="margin:0; width:220px;">' +
+        '<input type="number" id="folha-av-valor-' + idx + '" placeholder="Valor" step="0.01" style="margin:0; width:110px;">' +
+        '<label style="font-size:12px;"><input type="checkbox" id="folha-av-trib-' + idx + '" checked style="width:auto;"> provento tributável</label>' +
+        '<button class="botao-secundario" onclick="folhaAddAvulso_(' + idx + ')">Adicionar</button></div>';
+    }
+    if (it.lancado && (ESTADO.usuario.permissoes.rh || {}).excluir) {
+      html += '<p style="margin-top:8px;"><button class="botao-perigo" style="width:auto;" onclick="folhaReabrir_(\'' + it.id + '\')">Reabrir folha deste funcionário</button> <span style="font-size:12px; color:var(--texto-suave);">Exclua antes os lançamentos dele no Financeiro.</span></p>';
+    }
+    return html;
+  }
+
+  function folhaRun_(fn, args, msg) {
+    var r = google.script.run.withSuccessHandler(function () { if (msg) mostrarAviso(msg, 'sucesso'); folhaCalcular_(); }).withFailureHandler(mostrarErroGeral);
+    r[fn].apply(r, [ESTADO.token].concat(args));
+  }
+
+  function folhaPix_(fid, v) { google.script.run.withSuccessHandler(function () { mostrarAviso('Chave PIX salva.', 'sucesso'); FOLHA.dados.itens.forEach(function (i) { if (i.id === fid) i.pix = v.trim(); }); }).withFailureHandler(mostrarErroGeral).folhaSalvarPix(ESTADO.token, fid, v); }
+  function folhaSelTodos_(on) { FOLHA.sel = {}; FOLHA.dados.itens.forEach(function (x, i) { FOLHA.sel[i] = on; }); Array.prototype.forEach.call(document.querySelectorAll('.folha-sel'), function (c) { c.checked = on; }); }
+  function folhaPericulosidade_(fid, v) { folhaRun_('folhaSalvarPericulosidade', [fid, v === '' ? '' : Number(v)], 'Periculosidade atualizada.'); }
+  function folhaDiaria_(fid, v) { folhaRun_('folhaSalvarDiaria', [fid, v], 'Valor da diária atualizado.'); }
+  function folhaDependentes_(fid, n) { folhaRun_('folhaSalvarDependentes', [fid, n], 'Dependentes atualizados.'); }
+  function folhaExcluirAvulso_(id) { if (confirm('Excluir este lançamento avulso?')) folhaRun_('folhaExcluirAvulso', [id], 'Excluído.'); }
+  function folhaReabrir_(fid) { if (confirm('Reabrir a folha deste funcionário? Lembre de excluir os lançamentos dele no Financeiro antes de lançar de novo.')) folhaRun_('folhaReabrirFuncionario', [FOLHA.mes, fid], 'Folha reaberta.'); }
+
+  function folhaAddAvulso_(idx) {
+    var it = FOLHA.dados.itens[idx];
+    folhaRun_('folhaSalvarAvulso', [{
+      mesAno: FOLHA.mes, funcionarioId: it.id, tipo: document.getElementById('folha-av-tipo-' + idx).value,
+      descricao: document.getElementById('folha-av-desc-' + idx).value, valor: document.getElementById('folha-av-valor-' + idx).value,
+      tributavel: document.getElementById('folha-av-trib-' + idx).checked
+    }], 'Lançamento adicionado.');
+  }
+
+  function folhaLancar_() {
+    var sel = Object.keys(FOLHA.sel || {}).filter(function (k) { return FOLHA.sel[k]; }).map(Number);
+    if (!sel.length) { mostrarAviso('Marque os funcionários na primeira coluna.', 'erro'); return; }
+    var itens = sel.map(function (i) { return FOLHA.dados.itens[i]; });
+    var abertos = itens.filter(function (it) { return !it.lancado; });
+    var semPix = itens.filter(function (it) { return !it.pix; }).map(function (it) { return it.nome; });
+    if (!confirm('Gerar a folha de ' + freqMesExtenso_(FOLHA.mes) + ' para ' + itens.length + ' funcionário(s)?\n' +
+      (abertos.length ? abertos.length + ' serão lançados no Financeiro.\n' : 'Todos já estão lançados: só será reimpresso.\n') +
+      (semPix.length ? '\nSem chave PIX: ' + semPix.join(', ') : ''))) return;
+    var janela = window.open('', '_blank');
+    if (janela) janela.document.write('<p style="font-family:Arial">Gerando folhas...</p>');
+    var imprimir = function () { folhaImprimirHolerites_(undefined, { lista: itens, janela: janela, resumo: true }); };
+    if (!abertos.length) { imprimir(); return; }
+    google.script.run
+      .withSuccessHandler(function (r) {
+        mostrarAviso(r.funcionarios + ' folha(s) gerada(s), ' + r.lancamentos + ' lançamento(s) no Financeiro.', 'sucesso');
+        imprimir(); FOLHA.sel = {}; folhaCalcular_();
+      })
+      .withFailureHandler(function (e) { if (janela) janela.close(); mostrarErroGeral(e); })
+      .folhaLancarMes(ESTADO.token, FOLHA.mes, {
+        ids: abertos.map(function (it) { return it.id; }),
+        percentualAdiantamento: document.getElementById('folha-pct').value,
+        diaAdiantamento: document.getElementById('folha-dia-adto').value,
+        diaSaldo: document.getElementById('folha-dia-saldo').value
+      });
+  }
+
+  // ---------- configuração das tabelas ----------
+
+  function folhaAbrirConfig_() {
+    var alvo = document.getElementById('folha-config');
+    if (alvo.innerHTML) { alvo.innerHTML = ''; return; }
+    google.script.run.withSuccessHandler(function (p) { FOLHA.cfg = p; folhaDesenharConfig_(); }).withFailureHandler(mostrarErroGeral).folhaObterConfig(ESTADO.token);
+  }
+
+  function folhaDesenharConfig_() {
+    var p = FOLHA.cfg, inp = function (id, v, w) { return '<input type="number" step="0.01" id="' + id + '" value="' + v + '" style="margin:0; width:' + (w || 100) + 'px;">'; };
+    var html = '<div class="cartao"><h3 style="margin-top:0;">Tabelas e parâmetros da folha</h3><div style="display:flex; gap:24px; flex-wrap:wrap;">' +
+      '<div><b>INSS (progressivo)</b><table style="font-size:12px;"><tr><th>Até (R$)</th><th>Alíq. %</th></tr>' +
+      p.inss.map(function (f, i) { return '<tr><td>' + inp('fc-inss-ate-' + i, f.ate) + '</td><td>' + inp('fc-inss-aliq-' + i, f.aliq, 70) + '</td></tr>'; }).join('') + '</table></div>' +
+      '<div><b>IRRF mensal</b> <span style="font-size:11px;">(última faixa: "até" = 0)</span><table style="font-size:12px;"><tr><th>Até (R$)</th><th>Alíq. %</th><th>Deduzir</th></tr>' +
+      p.irrf.map(function (f, i) { return '<tr><td>' + inp('fc-irrf-ate-' + i, f.ate) + '</td><td>' + inp('fc-irrf-aliq-' + i, f.aliq, 70) + '</td><td>' + inp('fc-irrf-ded-' + i, f.deduzir, 90) + '</td></tr>'; }).join('') + '</table></div>' +
+      '<div style="font-size:12px;"><b>Outros</b><br>' +
+      'Dedução/dependente ' + inp('fc-dep', p.dependente) + '<br>Desconto simplificado ' + inp('fc-simp', p.simplificado) + '<br>' +
+      'Redutor: isento até ' + inp('fc-r1', p.redutorIsentoAte) + ' (redução máx. ' + inp('fc-r2', p.redutorMaxIsento, 80) + ')<br>' +
+      'parcial até ' + inp('fc-r3', p.redutorAte) + ': ' + inp('fc-r4', p.redutorA, 80) + ' − ' + inp('fc-r5', p.redutorB, 80) + ' × rendimento<br>' +
+      'FGTS % ' + inp('fc-fgts', p.fgts, 70) + ' · Vencimento guias dia ' + inp('fc-venc', p.diaVencimentoGuias, 60) + '<br>' +
+      'Terceirizado: jornada ' + inp('fc-tj', p.tercJornada, 60) + 'h · meia-diária até ' + inp('fc-tm', p.tercMeiaAte, 60) + 'h (horas acima da jornada: diária ÷ jornada, sem adicional)<br>' +
+      'DSR % fixo ' + inp('fc-dsr', p.dsrPercentual, 80) + ' (0 = pelo calendário do mês)<br>' +
+      '<label><input type="checkbox" id="fc-fd"' + (p.feriasDecimoMensal ? ' checked' : '') + ' style="width:auto;"> Pagar férias + 1/3 e 13º proporcionais todo mês (1/12)</label><br>' +
+      '<label><input type="checkbox" id="fc-red"' + (p.horaNoturnaReduzida ? ' checked' : '') + ' style="width:auto;"> Hora noturna reduzida (52min30s)</label><br>' +
+      '<label><input type="checkbox" id="fc-atest"' + (p.pagarAtestado ? ' checked' : '') + ' style="width:auto;"> Pagar atestado/falta justificada (jornada do dia)</label><br>' +
+      'Feriados (AAAA-MM-DD, separados por vírgula):<br><textarea id="fc-fer" rows="3" style="width:320px;">' + (p.feriados || []).join(', ') + '</textarea></div>' +
+      '<div><b>Periculosidade por função (%)</b><table style="font-size:12px;"><tr><th>Função</th><th>%</th></tr>' +
+      (p.funcoes || []).map(function (f) { return '<tr><td>' + escaparHtml(f.nome) + '</td><td>' + inp('fc-per-' + f.id, f.periculosidade || '', 70) + '</td></tr>'; }).join('') +
+      '</table><span style="font-size:11px; color:var(--texto-suave);">Ex.: Eletricista / Eletromecânico = 30. Pode ser alterado por funcionário no detalhe da folha.</span></div>' +
+      '</div><button class="botao-primario" style="width:auto;" onclick="folhaSalvarConfig_()">Salvar parâmetros</button></div>';
+    document.getElementById('folha-config').innerHTML = html;
+  }
+
+  function folhaSalvarConfig_() {
+    var p = FOLHA.cfg, v = function (id) { return document.getElementById(id).value; };
+    var novo = {
+      inss: p.inss.map(function (f, i) { return { ate: v('fc-inss-ate-' + i), aliq: v('fc-inss-aliq-' + i) }; }),
+      irrf: p.irrf.map(function (f, i) { return { ate: v('fc-irrf-ate-' + i), aliq: v('fc-irrf-aliq-' + i), deduzir: v('fc-irrf-ded-' + i) }; }),
+      dependente: v('fc-dep'), simplificado: v('fc-simp'), redutorIsentoAte: v('fc-r1'), redutorMaxIsento: v('fc-r2'), redutorAte: v('fc-r3'),
+      redutorA: v('fc-r4'), redutorB: v('fc-r5'), fgts: v('fc-fgts'), diaVencimentoGuias: v('fc-venc'), dsrPercentual: v('fc-dsr'), feriasDecimoMensal: document.getElementById('fc-fd').checked,
+      periculosidadeFuncao: (p.funcoes || []).reduce(function (o, f) { o[f.id] = v('fc-per-' + f.id); return o; }, {}),
+      tercJornada: v('fc-tj'), tercMeiaAte: v('fc-tm'),
+      horaNoturnaReduzida: document.getElementById('fc-red').checked, pagarAtestado: document.getElementById('fc-atest').checked,
+      feriados: v('fc-fer').split(/[\s,;]+/).filter(Boolean)
+    };
+    google.script.run.withSuccessHandler(function () { mostrarAviso('Parâmetros salvos.', 'sucesso'); document.getElementById('folha-config').innerHTML = ''; folhaCalcular_(); })
+      .withFailureHandler(mostrarErroGeral).folhaSalvarConfig(ESTADO.token, novo);
+  }
+
+  // ---------- holerite ----------
+
+  function folhaImprimirHolerites_(idx, opt) {
+    opt = opt || {};
+    var d = FOLHA.dados; if (!d) return;
+    var lista = opt.lista || (idx === undefined ? d.itens : [d.itens[idx]]);
+    var e = d.empresaInfo || { razao: d.empresa };
+    var m = function (v) { return v ? (Number(v) || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : ''; };
+    var hoje = new Date().toLocaleDateString('pt-BR'), comp = FOLHA.mes.split('-').reverse().join('/');
+    var via = function (it) {
+      var linhas = (it.proventos || []).map(function (x) { return '<tr><td class="c">' + (x.codigo || '') + '</td><td>' + escaparHtml(x.descricao) + '</td><td class="r">' + escaparHtml(x.ref || '') + '</td><td class="r">' + m(x.valor) + '</td><td></td></tr>'; }).join('') +
+        (it.descontos || []).map(function (x) { return '<tr><td class="c">' + (x.codigo || '') + '</td><td>' + escaparHtml(x.descricao) + '</td><td class="r">' + escaparHtml(x.ref || '') + '</td><td></td><td class="r">' + m(x.valor) + '</td></tr>'; }).join('');
+      var vazias = Math.max(0, 12 - (it.proventos || []).length - (it.descontos || []).length);
+      for (var i = 0; i < vazias; i++) linhas += '<tr class="v"><td></td><td></td><td></td><td></td><td></td></tr>';
+      var clt = it.tipo === 'CLT';
+      return '<div class="via"><table class="cab"><tr><td style="width:25%">' + hoje + '</td><td style="text-align:center"><b>Recibo de Pagamento</b></td><td style="width:25%; text-align:right"><b>' + comp + '</b></td></tr>' +
+        '<tr><td colspan="2"><b>' + escaparHtml(e.razao || '') + '</b></td><td style="text-align:right">' + escaparHtml(e.cnpj || '') + '</td></tr>' +
+        '<tr><td colspan="3">' + escaparHtml([e.endereco, e.cidade, e.uf].filter(Boolean).join(' - ')) + '</td></tr></table>' +
+        '<table class="func"><tr class="h"><td style="width:8%">Código</td><td>Funcionário</td><td style="width:14%">CBO</td><td style="width:22%">C. Custo / Folha</td></tr>' +
+        '<tr><td>' + (it.codigo || '') + '</td><td><b>' + escaparHtml(it.nome) + '</b></td><td></td><td>Folha 1</td></tr>' +
+        '<tr><td></td><td>' + escaparHtml(it.funcao || '') + '</td><td colspan="2">Admissão: ' + (it.admissao ? it.admissao.split('-').reverse().join('/') : '-') + '</td></tr></table>' +
+        '<table class="itens"><tr class="h"><td style="width:8%">Código</td><td>Descrição</td><td style="width:13%" class="r">Referência</td><td style="width:15%" class="r">Vencimentos</td><td style="width:15%" class="r">Descontos</td></tr>' + linhas +
+        '<tr class="tot"><td colspan="3" class="r">Total</td><td class="r">' + m(it.bruto) + '</td><td class="r">' + m(it.totalDescontos) + '</td></tr></table>' +
+        '<table class="bases"><tr><td>B. Salário: <b>' + (clt ? m(it.salarioHora) : '') + '</b></td><td>Dedução Dep.: <b>' + (it.deducaoDep ? m(it.deducaoDep) : '0,00') + '</b></td><td>B. IRRF: <b>' + m(it.baseIrrf) + '</b></td><td rowspan="3" class="liq">Total Líquido =><br><b>' + m(it.liquido) + '</b></td></tr>' +
+        '<tr><td>B. FGTS: <b>' + m(it.baseFgts) + '</b></td><td>B. INSS: <b>' + m(it.baseInss) + '</b></td><td>B. IRRF Férias: <b>' + m(it.baseIrrfFerias) + '</b></td></tr>' +
+        '<tr><td>FGTS Mês: <b>' + m(it.fgts) + '</b></td><td>B. INSS 13º: <b>' + m(it.baseInss13) + '</b></td><td>B. IRRF 13º: <b>' + m(it.baseIrrf13) + '</b></td></tr></table>' +
+        '<p class="decl">Declaro ter recebido a importância líquida discriminada neste recibo.</p>' +
+        '<table class="ass"><tr><td>DATA : ____/____/____</td><td style="text-align:center">______________________________<br>' + escaparHtml(it.nome) + '</td></tr></table></div>';
+    };
+    // Recibo simplificado para quem não é CLT (diaristas / terceirizados / pessoas de confiança)
+    var viaNc = function (it) {
+      var num = function (s) { return Number(String(s).replace(',', '.')) || 0; };
+      var cpf = String(it.cpf || '').replace(/\D/g, '');
+      if (cpf.length && cpf.length < 11) cpf = ('00000000000' + cpf).slice(-11);
+      var cpfFmt = cpf.length === 11 ? cpf.replace(/(\d{3})(\d{3})(\d{3})(\d{2})/, '$1.$2.$3-$4') : '-';
+      var diaria = it.tipo === 'Diaria';
+      var linha = function (desc, qtd, unit, valor, neg) {
+        return '<tr><td>' + desc + '</td><td class="r">' + qtd + '</td><td class="r">' + unit + '</td><td class="r">' + (neg ? '- ' : '') + m(valor) + '</td></tr>';
+      };
+      var prov = (it.proventos || []).map(function (x) {
+        var ref = String(x.ref || ''), q = '', u = '', desc = escaparHtml(x.descricao), mm;
+        if ((mm = ref.match(/^([\d.,]+)\s*[×x]\s*([\d.,]+)$/))) { q = String(num(mm[1])).replace('.', ','); u = 'R$ ' + m(num(mm[2])); }
+        else if ((mm = ref.match(/^(\d+):(\d+)h$/))) {
+          var h = Number(mm[1]) + Number(mm[2]) / 60;
+          q = mm[1] + 'h' + mm[2]; u = h ? 'R$ ' + m(x.valor / h) + '/h' : '';
+          if (/horas a mais|horas excedentes/i.test(x.descricao)) desc = 'Horas excedentes';
+        }
+        else if (/avulso/i.test(ref)) desc += ' <span style="color:#555">(lançamento avulso)</span>';
+        else if (ref) q = escaparHtml(ref);
+        return linha(desc, q, u, x.valor);
+      }).join('');
+      var desc = (it.descontos || []).map(function (x) { return linha(escaparHtml(x.descricao), '', '', x.valor, true); }).join('');
+      var r = it.referencias || {};
+      var nDias = (it.dias || []).length, nHora = (it.dias || []).filter(function (x) { return !x.diaria; }).length;
+      var resumo = diaria ? ('Dias trabalhados: <b>' + (nDias ? nDias + ' (' + (r.diarias || 0) + ((r.diarias || 0) === 1 ? ' diária' : ' diárias') + (nHora ? ' + ' + nHora + (nHora === 1 ? ' dia pago' : ' dias pagos') + ' por hora' : '') + ')' : (r.diarias || 0) + ((r.diarias || 0) === 1 ? ' diária' : ' diárias')) + (r.meias ? ' e ' + r.meias + (r.meias === 1 ? ' meia-diária' : ' meias-diárias') : '') + '</b>' +
+        (it.valorDiaria ? ' &nbsp;·&nbsp; Valor da diária: <b>R$ ' + m(it.valorDiaria) + '</b> (meia-diária = metade)' : '')) : '';
+      var sem = ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sáb'];
+      var hhmm = function (h) { var t = Math.round((Number(h) || 0) * 60); return Math.floor(t / 60) + 'h' + ('0' + (t % 60)).slice(-2); };
+      var detalhe = (it.dias && it.dias.length) ? '<table class="itens det"><tr class="h"><td style="width:14%">Data</td><td>Horários</td><td style="width:9%" class="r">Horas</td><td style="width:9%" class="r">Diária</td><td style="width:13%" class="r">Horas excedentes</td><td style="width:13%" class="r">Valor do dia (R$)</td></tr>' +
+        it.dias.map(function (x) { var dt = new Date(x.data + 'T00:00:00'); return '<tr><td>' + x.data.split('-').reverse().slice(0, 2).join('/') + ' ' + sem[dt.getDay()] + '</td><td>' + escaparHtml(x.horarios || '') + '</td><td class="r">' + hhmm(x.horas) + '</td><td class="r">' + (x.diaria ? '1' : '—') + '</td><td class="r">' + (x.horasExcedentes ? hhmm(x.horasExcedentes) : '') + '</td><td class="r">' + m(x.valor) + '</td></tr>'; }).join('') +
+        '<tr class="tot"><td colspan="2">Total – ' + it.dias.length + ' dia(s) trabalhado(s)</td><td class="r">' + hhmm(it.dias.reduce(function (s, x) { return s + x.horas; }, 0)) + '</td><td class="r">' + it.dias.filter(function (x) { return x.diaria; }).length + '</td><td class="r">' + hhmm(it.dias.reduce(function (s, x) { return s + x.horasExcedentes; }, 0)) + '</td><td class="r">' + m(it.dias.reduce(function (s, x) { return s + x.valor; }, 0)) + '</td></tr></table>' +
+        '<p style="margin:2px 4px; font-size:8px; color:#555">Dia com até 4h30 é pago por hora; acima de 9h, as horas a mais são pagas como horas excedentes' + (it.valorHora ? ' (R$ ' + m(it.valorHora) + '/h)' : '') + '.</p>' : '';
+      return '<div class="via"><table class="cab"><tr><td style="width:25%">' + hoje + '</td><td style="text-align:center"><b>' + (diaria ? 'Recibo de Pagamento de Diárias' : 'Recibo de Pagamento') + '</b></td><td style="width:25%; text-align:right">Competência <b>' + comp + '</b></td></tr>' +
+        '<tr><td colspan="2"><b>' + escaparHtml(e.razao || '') + '</b></td><td style="text-align:right">' + escaparHtml(e.cnpj || '') + '</td></tr></table>' +
+        '<table class="func"><tr class="h"><td>Nome</td><td style="width:22%">CPF</td><td style="width:22%">Função</td><td style="width:22%">Chave PIX</td></tr>' +
+        '<tr><td><b>' + escaparHtml(it.nome) + '</b></td><td>' + cpfFmt + '</td><td>' + escaparHtml(it.funcao || '') + '</td><td>' + escaparHtml(it.pix || '-') + '</td></tr></table>' +
+        (resumo ? '<p style="margin:4px 4px">' + resumo + '</p>' : '') +
+        detalhe +
+        '<table class="itens"><tr class="h"><td>Descrição</td><td style="width:14%" class="r">Quantidade</td><td style="width:18%" class="r">Valor unitário</td><td style="width:16%" class="r">Valor (R$)</td></tr>' + prov +
+        '<tr class="tot"><td colspan="3" class="r">Total bruto</td><td class="r">' + m(it.bruto) + '</td></tr>' + desc +
+        (desc ? '<tr class="tot"><td colspan="3" class="r">Total de descontos</td><td class="r">- ' + m(it.totalDescontos) + '</td></tr>' : '') +
+        '<tr class="tot"><td colspan="3" class="r" style="font-size:12px">VALOR A RECEBER</td><td class="r" style="font-size:12px"><b>R$ ' + m(it.liquido) + '</b></td></tr></table>' +
+        '<p class="decl">Declaro ter recebido de ' + escaparHtml(e.razao || 'DNP') + ' a importância de <b>R$ ' + m(it.liquido) + '</b> referente ' + (diaria ? 'às diárias' : 'aos serviços') + ' da competência ' + comp + '.</p>' +
+        '<table class="ass"><tr><td>DATA : ____/____/____</td><td style="text-align:center">______________________________<br>' + escaparHtml(it.nome) + '</td></tr></table></div>';
+    };
+    var pag = lista.map(function (it) { return (it.tipo !== 'CLT' && it.dias && it.dias.length ? '<div class="pag">' + viaNc(it) + '</div>' : '<div class="pag">' + (it.tipo === 'CLT' ? via(it) : viaNc(it)) + '<div class="corte"></div>' + (it.tipo === 'CLT' ? via(it) : viaNc(it)) + '</div>'); }).join('');
+    if (opt.resumo) {
+      var ult = new Date(Number(FOLHA.mes.slice(0, 4)), Number(FOLHA.mes.slice(5, 7)), 0).getDate();
+      var periodo = '01/' + comp + ' a ' + ult + '/' + comp;
+      var adto = function (it) { return (it.descontos || []).filter(function (x) { return /adiantamento/i.test(x.descricao); }).reduce(function (s, x) { return s + x.valor; }, 0); };
+      var tB = 0, tA = 0, tL = 0;
+      var lin = lista.map(function (it) { var a = adto(it); tB += it.bruto; tA += a; tL += it.liquido;
+        return '<tr><td>' + escaparHtml(it.nome) + '</td><td>' + periodo + '</td><td class="r">' + m(it.bruto) + '</td><td class="r">' + (a ? m(a) : '0,00') + '</td><td class="r"><b>' + m(it.liquido) + '</b></td><td>' + escaparHtml(it.pix || '— sem chave —') + '</td></tr>'; }).join('');
+      pag = '<div class="pag"><h2 style="margin:0 0 4px">Resumo da Folha de Pagamento — ' + comp + '</h2><p style="margin:0 0 10px">' + escaparHtml(e.razao || '') + ' · emitido em ' + hoje + '</p>' +
+        '<table class="res"><tr class="h"><td>Funcionário</td><td>Período de referência</td><td class="r">Bruto</td><td class="r">Adiantamentos</td><td class="r">Valor a depositar</td><td>Chave PIX</td></tr>' + lin +
+        '<tr class="tot"><td colspan="2">Total (' + lista.length + ')</td><td class="r">' + m(tB) + '</td><td class="r">' + m(tA) + '</td><td class="r">' + m(tL) + '</td><td></td></tr></table></div>' + pag;
+    }
+    var css = 'body{font-family:Arial;font-size:10px;margin:0}.pag{page-break-after:always;padding:8mm;zoom:.8}.via{border:1px solid #000;margin-bottom:4mm}' +
+      'table{border-collapse:collapse;width:100%}td{padding:2px 4px}.cab td,.func td{border-bottom:1px solid #000}.h td{font-size:9px;font-weight:bold;border-bottom:1px solid #000}' +
+      '.itens td{border-left:1px solid #000}.itens td:first-child{border-left:none}.itens .v td{height:12px}.r{text-align:right}.c{text-align:right;padding-right:8px}' +
+      '.tot td{border-top:1px solid #000;font-weight:bold}.bases td{border-top:1px solid #000;font-size:9px}.liq{text-align:right;font-size:11px;border-left:1px solid #000}' +
+      '.decl{margin:6px 4px 2px;font-size:9px}.ass td{padding:10px 4px 6px;font-size:9px}.det td{font-size:9px;padding:1px 4px}.corte{border-top:1px dashed #999;margin:4mm 0}@page{size:A4;margin:0}.res td{border:1px solid #999;padding:5px;font-size:11px}.res .h td{background:#eee}';
+    var w = opt.janela || window.open('', '_blank');
+    if (!w) { mostrarAviso('Permita pop-ups para abrir o PDF.', 'erro'); return; }
+    w.document.open();
+    w.document.write('<html><head><title>Holerites ' + FOLHA.mes + '</title><style>' + css + '</style></head><body>' + pag + '<script>window.print()<\/script></body></html>');
+    w.document.close();
+  }
+</script>

@@ -1,0 +1,569 @@
+<script>
+  var ETAPAS_FUNIL_CACHE = [];
+  var OPP_ORIGENS_CACHE = [];
+  var OPP_CLIENTES_CACHE = [];
+  var OPP_USUARIOS_CACHE = [];
+  var OPP_FILTRO_MINHAS = false;
+  var AGENDA_FILTRO_MINHAS = true;
+var OPP_LISTA_CACHE = [];
+
+  function renderizarModuloCRM(conteudo) {
+    conteudo.innerHTML =
+      '<h2>Funil de Vendas</h2>' +
+      '<div class="sub-tabs" id="crm-subtabs">' +
+      '<button class="sub-tab ativo" data-tab="funil" onclick="mudarAbaCRM_(\'funil\')">Funil</button>' +
+      '<button class="sub-tab" data-tab="agenda" onclick="mudarAbaCRM_(\'agenda\')">Agenda</button>' +
+      '<button class="sub-tab" data-tab="clientes" onclick="mudarAbaCRM_(\'clientes\')">Clientes</button>' +
+      '<button class="sub-tab" data-tab="relatorios" onclick="mudarAbaCRM_(\'relatorios\')">Relatórios</button>' +
+      '</div><div id="crm-corpo">Carregando...</div>';
+    carregarSuporteCRM_(function () { mudarAbaCRM_('funil'); });
+  }
+
+  function mudarAbaCRM_(aba) {
+    Array.prototype.forEach.call(document.querySelectorAll('#crm-subtabs .sub-tab'), function (b) {
+      b.classList.toggle('ativo', b.dataset.tab === aba);
+    });
+    document.getElementById('crm-corpo').innerHTML = 'Carregando...';
+    if (aba === 'funil') carregarFunilOportunidades_();
+    else if (aba === 'agenda') carregarAgendaCRM_();
+    else if (aba === 'clientes') renderizarModuloClientes(document.getElementById('crm-corpo'));
+    else if (aba === 'relatorios') carregarRelatoriosCRM_();
+  }
+
+  function carregarSuporteCRM_(aoTerminar) {
+    var pendentes = 4;
+    function pronto() { if (--pendentes === 0 && aoTerminar) aoTerminar(); }
+    google.script.run.withSuccessHandler(function (r) { ETAPAS_FUNIL_CACHE = r; pronto(); }).withFailureHandler(mostrarErroGeral).listarEtapasFunil(ESTADO.token);
+    google.script.run.withSuccessHandler(function (r) { OPP_ORIGENS_CACHE = r; pronto(); }).withFailureHandler(mostrarErroGeral).listarOrigensLead(ESTADO.token);
+    google.script.run.withSuccessHandler(function (r) { OPP_CLIENTES_CACHE = r; pronto(); }).withFailureHandler(mostrarErroGeral).listarClientes(ESTADO.token);
+    google.script.run.withSuccessHandler(function (r) { OPP_USUARIOS_CACHE = r; pronto(); }).withFailureHandler(mostrarErroGeral).listarUsuariosParaSelecaoCRM(ESTADO.token);
+  }
+
+  // Espelha podeGerenciarCRM_ no servidor: usa 'excluir' (não 'editar') porque o perfil Vendas
+  // já tem crm.editar=true para editar clientes — só quem tem crm.excluir (hoje, só Administrador)
+  // deve ver o funil/agenda de todo mundo.
+  function podeGerenciarCRMCliente_() {
+    return !!(ESTADO.usuario.permissoes.crm && ESTADO.usuario.permissoes.crm.excluir);
+  }
+
+  function opcoesUsuariosCRM_() {
+    return OPP_USUARIOS_CACHE.map(function (u) {
+      return '<option value="' + u.id + '"' + (u.id === ESTADO.usuario.id ? ' selected' : '') + '>' +
+        escaparHtml(u.nome) + (u.id === ESTADO.usuario.id ? ' (você)' : '') + '</option>';
+    }).join('');
+  }
+
+  function opcoesClientesCRM_() {
+    return OPP_CLIENTES_CACHE.map(function (c) { return '<option value="' + c.id + '">' + escaparHtml(c.nomeEmpresa) + '</option>'; }).join('');
+  }
+
+  function formatarDataHoraBrCliente_(iso) {
+    if (!iso) return '-';
+    var partes = iso.split('T');
+    var data = formatarDataBrCliente_(partes[0]);
+    var hora = partes[1] ? partes[1].slice(0, 5) : '';
+    return data + (hora ? ' ' + hora : '');
+  }
+
+  // ---------- Funil (Kanban) ----------
+
+  function carregarFunilOportunidades_() {
+    var oportunidadesCarregadas = null, atividadesCarregadas = null, pendentesFunil = 2;
+    function prontoFunil() { if (--pendentesFunil === 0) desenharFunil_(oportunidadesCarregadas, atividadesCarregadas); }
+    google.script.run.withSuccessHandler(function (r) { oportunidadesCarregadas = r; prontoFunil(); }).withFailureHandler(mostrarErroGeral).listarOportunidades(ESTADO.token);
+    google.script.run.withSuccessHandler(function (r) { atividadesCarregadas = r; prontoFunil(); }).withFailureHandler(mostrarErroGeral).listarAtividadesCRM(ESTADO.token, {});
+  }
+
+  function desenharFunil_(lista, atividades) {
+    OPP_LISTA_CACHE = lista;
+    var agoraFunil = new Date();
+    var oportunidadesComTarefaAtrasada = {};
+    (atividades || []).forEach(function (a) {
+      if (!a.concluida && a.oportunidadeId && new Date(a.dataHora) < agoraFunil) oportunidadesComTarefaAtrasada[a.oportunidadeId] = true;
+    });
+    var podeCriar = ESTADO.usuario.permissoes.crm.criar;
+    var podeGerenciar = podeGerenciarCRMCliente_();
+
+    var listaFiltrada = (podeGerenciar && OPP_FILTRO_MINHAS)
+      ? lista.filter(function (o) { return o.responsavelId === ESTADO.usuario.id; })
+      : lista;
+
+    var html = '<div class="barra-acoes">';
+    if (podeCriar) html += '<button class="botao-primario" style="width:auto;" onclick="abrirFormularioNovaOportunidade_()">+ Nova Oportunidade</button>';
+    if (podeGerenciar) {
+      html += '<button class="botao-secundario" onclick="alternarFiltroMinhasOportunidades_()">' + (OPP_FILTRO_MINHAS ? 'Mostrar Todas' : 'Mostrar Só Minhas') + '</button>';
+    }
+    html += '</div><div id="form-nova-oportunidade"></div>';
+
+    html += '<div class="kanban-linha">';
+    ETAPAS_FUNIL_CACHE.forEach(function (etapa) {
+      var cardsEtapa = listaFiltrada.filter(function (o) { return o.etapa === etapa; });
+      var valorTotal = cardsEtapa.reduce(function (s, o) { return s + o.valorEstimado; }, 0);
+      html += '<div class="kanban-coluna" ondragover="permitirSoltarOportunidade_(event)" ondragleave="saindoSoltaOportunidade_(event)" ondrop="soltarOportunidade_(event, \'' + etapa + '\')">' +
+        '<div class="kanban-coluna-titulo"><span>' + etapa + '</span><span>' + cardsEtapa.length + ' · ' + formatarMoeda(valorTotal) + '</span></div>';
+
+      cardsEtapa.forEach(function (o) {
+        var fechado = etapa === 'Ganho' || etapa === 'Perdido';
+        html += '<div class="kanban-card' + (fechado ? ' fechado' : '') + '" onclick="abrirDetalheOportunidade_(\'' + o.id + '\')"' +
+          (fechado ? '' : ' draggable="true" ondragstart="iniciarArrastoOportunidade_(event, \'' + o.id + '\')"') + '>' +
+          '<div class="kanban-card-titulo">' + escaparHtml(o.titulo) + '</div>' +
+          '<div class="kanban-card-info">' + escaparHtml(o.nomeCliente) + '</div>' +
+          '<div class="kanban-card-info">' + formatarMoeda(o.valorEstimado) + '</div>' +
+          '<div class="kanban-card-info">' + escaparHtml(o.nomeResponsavel) + '</div>' +
+          (o.dataPrevisaoFechamento ? '<div class="kanban-card-info">Previsão: ' + formatarDataBrCliente_(o.dataPrevisaoFechamento) + '</div>' : '') +
+          (fechado && o.motivoPerda ? '<div class="kanban-card-info">Motivo: ' + escaparHtml(o.motivoPerda) + '</div>' : '');
+
+        if (!fechado) {
+          if (o.ultimaAtividadeEm) {
+            var diasParado = Math.floor((agoraFunil - new Date(o.ultimaAtividadeEm)) / 86400000);
+            if (diasParado >= 7) html += '<div class="kanban-card-info" style="color:var(--erro);">⚠ ' + diasParado + ' dias parado</div>';
+          }
+          if (oportunidadesComTarefaAtrasada[o.id]) html += '<div class="kanban-card-info" style="color:var(--erro);">⏰ tarefa atrasada</div>';
+        }
+
+        if (!fechado) {
+          var idx = ETAPAS_FUNIL_CACHE.indexOf(etapa);
+          html += '<div class="kanban-card-acoes">';
+          if (idx < 3) {
+            html += '<button class="botao-secundario" onclick="event.stopPropagation(); moverEtapaOportunidade_(\'' + o.id + '\', \'' + ETAPAS_FUNIL_CACHE[idx + 1] + '\')">Avançar →</button>';
+          }
+          if (etapa === 'Negociação') {
+            html += '<button class="botao-primario" style="width:auto;" onclick="event.stopPropagation(); moverEtapaOportunidade_(\'' + o.id + '\', \'Ganho\')">✓ Ganho</button>';
+          }
+          html += '<button class="botao-perigo" onclick="event.stopPropagation(); moverEtapaOportunidade_(\'' + o.id + '\', \'Perdido\')">Perdido</button>';
+          html += '</div>';
+        }
+        html += '</div>';
+      });
+
+      html += '</div>';
+    });
+    html += '</div>';
+
+    document.getElementById('crm-corpo').innerHTML = html;
+  }
+
+  function abrirDetalheOportunidade_(id) {
+    var o = OPP_LISTA_CACHE.filter(function (x) { return x.id === id; })[0];
+    if (!o) { mostrarErroGeral({ message: 'Oportunidade não encontrada.' }); return; }
+    var conteudo = document.getElementById('crm-corpo');
+    conteudo.innerHTML = '<button class="botao-secundario" style="width:auto; margin-bottom:14px;" onclick="carregarFunilOportunidades_()">← Voltar ao Funil</button>' +
+      '<h2 style="margin-top:0;">' + escaparHtml(o.titulo) + '</h2>' +
+      '<div id="opp-detalhe-corpo">Carregando...</div>';
+
+    var historicoCarregado = null, atividadesCarregadas = null, contatosCarregados = null, pendentes = 3;
+    function pronto() { if (--pendentes === 0) desenharDetalheOportunidade_(o, historicoCarregado, atividadesCarregadas, contatosCarregados); }
+    google.script.run.withSuccessHandler(function (r) { historicoCarregado = r; pronto(); }).withFailureHandler(mostrarErroGeral).listarHistoricoCliente(ESTADO.token, o.clienteId);
+    google.script.run.withSuccessHandler(function (r) { atividadesCarregadas = r; pronto(); }).withFailureHandler(mostrarErroGeral).listarAtividadesCRM(ESTADO.token, { oportunidadeId: o.id });
+    google.script.run.withSuccessHandler(function (r) { contatosCarregados = r; pronto(); }).withFailureHandler(mostrarErroGeral).listarContatos(ESTADO.token, o.clienteId);
+  }
+
+  function desenharDetalheOportunidade_(o, historicoCompleto, atividades, contatos) {
+    var podeCriar = ESTADO.usuario.permissoes.crm.criar;
+    var historico = historicoCompleto.filter(function (h) { return String(h.oportunidadeId) === String(o.id); });
+    var contato = contatos.filter(function (c) { return String(c.id) === String(o.contatoId); })[0];
+    var fechado = o.etapa === 'Ganho' || o.etapa === 'Perdido';
+
+    var html = '<div class="cartao">' +
+      '<div style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:8px;">' +
+      '<span class="selo ' + classeSeloEtapaOportunidade_(o.etapa) + '">' + escaparHtml(o.etapa) + '</span>' +
+      '<span style="font-size:20px; font-weight:700;">' + formatarMoeda(o.valorEstimado) + '</span>' +
+      '</div>' +
+      '<p style="margin:10px 0 0;"><strong>Cliente:</strong> ' + escaparHtml(o.nomeCliente) + '</p>' +
+      (contato ? '<p style="margin:4px 0 0;"><strong>Contato:</strong> ' + escaparHtml(contato.nome) + (contato.profissao ? ' (' + escaparHtml(contato.profissao) + ')' : '') + (contato.telefone ? ' — ' + escaparHtml(contato.telefone) : '') + (contato.email ? ' — ' + escaparHtml(contato.email) : '') + '</p>' : '') +
+      '<p style="margin:4px 0 0;"><strong>Responsável:</strong> ' + escaparHtml(o.nomeResponsavel) + '</p>' +
+      (o.dataPrevisaoFechamento ? '<p style="margin:4px 0 0;"><strong>Previsão de fechamento:</strong> ' + formatarDataBrCliente_(o.dataPrevisaoFechamento) + '</p>' : '') +
+      (fechado && o.motivoPerda ? '<p style="margin:4px 0 0;"><strong>Motivo:</strong> ' + escaparHtml(o.motivoPerda) + '</p>' : '') +
+      '</div>';
+
+    html += '<div class="cartao"><h3 style="margin-top:0;">Tarefas</h3>';
+    if (podeCriar && !fechado) {
+      html += '<button class="botao-secundario" onclick="abrirFormularioNovaTarefaOportunidade_(\'' + o.id + '\', \'' + o.clienteId + '\')">+ Nova Tarefa</button><div id="opp-form-tarefa"></div>';
+    }
+    var tarefasAbertas = atividades.filter(function (a) { return !a.concluida; });
+    var tarefasConcluidas = atividades.filter(function (a) { return a.concluida; });
+    if (tarefasAbertas.length === 0 && tarefasConcluidas.length === 0) {
+      html += '<p style="color:var(--texto-suave);">Nenhuma tarefa vinculada.</p>';
+    } else {
+      tarefasAbertas.forEach(function (a) {
+        html += '<div class="linha-tempo-item"><div style="font-size:13px; color:var(--texto-suave);">' + formatarDataHoraBrCliente_(a.dataHora) + ' — ' + escaparHtml(a.nomeResponsavel) + '</div>' +
+          '<div>' + escaparHtml(a.titulo) + '</div>' +
+          '<div style="display:flex; gap:8px; margin-top:6px;">' +
+          '<button class="botao-secundario" onclick="concluirAtividadeOportunidade_(\'' + a.id + '\', \'' + o.id + '\', \'' + o.clienteId + '\')">Concluir</button>' +
+          '<button class="botao-perigo" onclick="excluirAtividadeOportunidade_(\'' + a.id + '\', \'' + o.id + '\', \'' + o.clienteId + '\')">Excluir</button>' +
+          '</div></div>';
+      });
+      tarefasConcluidas.forEach(function (a) {
+        html += '<div class="linha-tempo-item" style="opacity:0.6;"><div style="font-size:13px; color:var(--texto-suave);">' + formatarDataHoraBrCliente_(a.dataHora) + '</div><div>✓ ' + escaparHtml(a.titulo) + '</div></div>';
+      });
+    }
+    html += '</div>';
+
+    html += '<div class="cartao"><h3 style="margin-top:0;">Histórico</h3>';
+    if (podeCriar) {
+      html += '<div style="display:flex; gap:8px; margin-bottom:14px; flex-wrap:wrap;">' +
+        '<input type="text" id="opp-nota-texto" placeholder="Adicionar uma nota..." style="flex:1;" onkeydown="if(event.key===\'Enter\')salvarNotaOportunidade_(\'' + o.id + '\', \'' + o.clienteId + '\')">' +
+        '<button class="botao-primario" style="width:auto;" onclick="salvarNotaOportunidade_(\'' + o.id + '\', \'' + o.clienteId + '\')">Adicionar</button>' +
+        '</div>';
+    }
+    if (historico.length === 0) {
+      html += '<p style="color:var(--texto-suave);">Nenhum evento registrado ainda.</p>';
+    } else {
+      historico.forEach(function (h) {
+        html += '<div class="linha-tempo-item"><div style="font-size:13px; color:var(--texto-suave);">' + formatarDataHoraBrCliente_(h.criadoEm) + ' — ' + escaparHtml(h.nomeAutor) + '</div>' +
+          '<div>' + escaparHtml(h.descricao) + '</div></div>';
+      });
+    }
+    html += '</div>';
+
+    document.getElementById('opp-detalhe-corpo').innerHTML = html;
+  }
+
+  function salvarNotaOportunidade_(oportunidadeId, clienteId) {
+    var campo = document.getElementById('opp-nota-texto');
+    var texto = campo.value.trim();
+    if (!texto) return;
+    google.script.run
+      .withSuccessHandler(function () { abrirDetalheOportunidade_(oportunidadeId); })
+      .withFailureHandler(mostrarErroGeral)
+      .adicionarNotaCRM(ESTADO.token, { clienteId: clienteId, texto: texto, oportunidadeId: oportunidadeId });
+  }
+
+  function abrirFormularioNovaTarefaOportunidade_(oportunidadeId, clienteId) {
+    var box = document.getElementById('opp-form-tarefa');
+    if (!box) return;
+    if (box.innerHTML) { box.innerHTML = ''; return; }
+    var dataDefault = new Date().toISOString().slice(0, 10);
+    box.innerHTML = '<div class="cartao">' +
+      '<label>Tipo</label><select id="opp-tarefa-tipo">' +
+      ['Tarefa', 'Ligação', 'Reunião', 'Email'].map(function (t2) { return '<option value="' + t2 + '">' + t2 + '</option>'; }).join('') +
+      '</select>' +
+      '<label>Título</label><input type="text" id="opp-tarefa-titulo" placeholder="Ex: Ligar para follow-up">' +
+      '<div style="display:flex; gap:12px; flex-wrap:wrap;">' +
+      '<div style="flex:1;"><label>Data</label><input type="date" id="opp-tarefa-data" value="' + dataDefault + '"></div>' +
+      '<div style="flex:1;"><label>Hora</label><input type="time" id="opp-tarefa-hora" value="09:00"></div>' +
+      '</div>' +
+      '<div style="margin-top:10px;"><button class="botao-primario" style="width:auto;" onclick="salvarTarefaOportunidade_(\'' + oportunidadeId + '\', \'' + clienteId + '\')">Agendar</button> ' +
+      '<button class="botao-secundario" onclick="document.getElementById(\'opp-form-tarefa\').innerHTML=\'\'">Cancelar</button></div>' +
+      '</div>';
+  }
+
+  function salvarTarefaOportunidade_(oportunidadeId, clienteId) {
+    var data = document.getElementById('opp-tarefa-data').value;
+    var hora = document.getElementById('opp-tarefa-hora').value || '00:00';
+    var dados = {
+      clienteId: clienteId,
+      oportunidadeId: oportunidadeId,
+      tipo: document.getElementById('opp-tarefa-tipo').value,
+      titulo: document.getElementById('opp-tarefa-titulo').value.trim(),
+      dataHora: data ? (data + 'T' + hora) : ''
+    };
+    google.script.run
+      .withSuccessHandler(function () { mostrarAviso('Tarefa agendada.', 'sucesso'); abrirDetalheOportunidade_(oportunidadeId); })
+      .withFailureHandler(mostrarErroGeral)
+      .criarAtividadeCRM(ESTADO.token, dados);
+  }
+
+  function concluirAtividadeOportunidade_(id, oportunidadeId, clienteId) {
+    google.script.run
+      .withSuccessHandler(function () { mostrarAviso('Tarefa concluída.', 'sucesso'); abrirDetalheOportunidade_(oportunidadeId); })
+      .withFailureHandler(mostrarErroGeral)
+      .concluirAtividadeCRM(ESTADO.token, id);
+  }
+
+  function excluirAtividadeOportunidade_(id, oportunidadeId, clienteId) {
+    if (!confirm('Excluir esta tarefa?')) return;
+    google.script.run
+      .withSuccessHandler(function () { mostrarAviso('Tarefa excluída.', 'sucesso'); abrirDetalheOportunidade_(oportunidadeId); })
+      .withFailureHandler(mostrarErroGeral)
+      .excluirAtividadeCRM(ESTADO.token, id);
+  }
+
+  function alternarFiltroMinhasOportunidades_() {
+    OPP_FILTRO_MINHAS = !OPP_FILTRO_MINHAS;
+    carregarFunilOportunidades_();
+  }
+
+  function moverEtapaOportunidade_(id, novaEtapa) {
+    var extras = {};
+    if (novaEtapa === 'Perdido') {
+      var motivo = prompt('Motivo da perda:');
+      if (motivo === null) return;
+      if (!motivo.trim()) { mostrarAviso('Informe o motivo da perda.', 'erro'); return; }
+      extras.motivoPerda = motivo.trim();
+    }
+    google.script.run
+      .withSuccessHandler(function () { mostrarAviso('Oportunidade atualizada.', 'sucesso'); carregarFunilOportunidades_(); })
+      .withFailureHandler(mostrarErroGeral)
+      .moverEtapaOportunidade(ESTADO.token, id, novaEtapa, extras);
+  }
+
+  function iniciarArrastoOportunidade_(ev, id) {
+    ev.dataTransfer.setData('text/plain', id);
+  }
+
+  function permitirSoltarOportunidade_(ev) {
+    ev.preventDefault();
+    ev.currentTarget.classList.add('arrastando-sobre');
+  }
+
+  function saindoSoltaOportunidade_(ev) {
+    ev.currentTarget.classList.remove('arrastando-sobre');
+  }
+
+  function soltarOportunidade_(ev, etapa) {
+    ev.preventDefault();
+    ev.currentTarget.classList.remove('arrastando-sobre');
+    var id = ev.dataTransfer.getData('text/plain');
+    if (id) moverEtapaOportunidade_(id, etapa);
+  }
+
+  function abrirFormularioNovaOportunidade_() {
+    var box = document.getElementById('form-nova-oportunidade');
+    if (box.innerHTML) { box.innerHTML = ''; return; }
+    box.innerHTML = '<div class="cartao">' +
+      '<h3 style="margin-top:0;">Nova Oportunidade</h3>' +
+      '<label>Cliente</label><select id="opp-cliente" onchange="carregarContatosOportunidade_()"><option value="">Selecione...</option>' + opcoesClientesCRM_() + '</select>' +
+      '<label>Contato (opcional)</label><select id="opp-contato"><option value="">—</option></select>' +
+      '<label>Título</label><input type="text" id="opp-titulo" placeholder="Ex: Manutenção preventiva - linha 2">' +
+      '<div style="display:flex; gap:12px; flex-wrap:wrap;">' +
+      '<div style="flex:1;"><label>Valor estimado (R$)</label><input type="number" id="opp-valor" min="0" step="0.01"></div>' +
+      '<div style="flex:1;"><label>Previsão de fechamento</label><input type="date" id="opp-previsao"></div>' +
+      '</div>' +
+      '<div style="display:flex; gap:12px; flex-wrap:wrap;">' +
+      '<div style="flex:1;"><label>Origem do lead</label><select id="opp-origem">' + OPP_ORIGENS_CACHE.map(function (o) { return '<option value="' + o + '">' + o + '</option>'; }).join('') + '</select></div>' +
+      '<div style="flex:1;"><label>Responsável</label><select id="opp-responsavel">' + opcoesUsuariosCRM_() + '</select></div>' +
+      '</div>' +
+      '<div id="opp-erro" class="mensagem-erro"></div>' +
+      '<button class="botao-primario" style="width:auto;" onclick="salvarOportunidade_()">Salvar</button> ' +
+      '<button class="botao-secundario" onclick="document.getElementById(\'form-nova-oportunidade\').innerHTML=\'\'">Cancelar</button>' +
+      '</div>';
+  }
+
+  function carregarContatosOportunidade_() {
+    var clienteId = document.getElementById('opp-cliente').value;
+    var select = document.getElementById('opp-contato');
+    select.innerHTML = '<option value="">—</option>';
+    if (!clienteId) return;
+    google.script.run
+      .withSuccessHandler(function (contatos) {
+        contatos.forEach(function (c) {
+          var opt = document.createElement('option');
+          opt.value = c.id;
+          opt.textContent = c.nome;
+          select.appendChild(opt);
+        });
+      })
+      .withFailureHandler(mostrarErroGeral)
+      .listarContatos(ESTADO.token, clienteId);
+  }
+
+  function salvarOportunidade_() {
+    var erroBox = document.getElementById('opp-erro');
+    erroBox.style.display = 'none';
+    var dados = {
+      clienteId: document.getElementById('opp-cliente').value,
+      contatoId: document.getElementById('opp-contato').value,
+      titulo: document.getElementById('opp-titulo').value.trim(),
+      valorEstimado: document.getElementById('opp-valor').value,
+      dataPrevisaoFechamento: document.getElementById('opp-previsao').value,
+      origemLead: document.getElementById('opp-origem').value,
+      responsavelId: document.getElementById('opp-responsavel').value
+    };
+    google.script.run
+      .withSuccessHandler(function () { mostrarAviso('Oportunidade criada.', 'sucesso'); carregarFunilOportunidades_(); })
+      .withFailureHandler(function (erro) {
+        erroBox.textContent = erro.message || 'Erro ao criar oportunidade.';
+        erroBox.style.display = 'block';
+      })
+      .criarOportunidade(ESTADO.token, dados);
+  }
+
+  // ---------- Agenda / Prospecção ----------
+
+  function carregarAgendaCRM_() {
+    google.script.run
+      .withSuccessHandler(desenharAgendaCRM_)
+      .withFailureHandler(mostrarErroGeral)
+      .listarAtividadesCRM(ESTADO.token, { apenasMinhas: AGENDA_FILTRO_MINHAS && podeGerenciarCRMCliente_() });
+  }
+
+  function desenharAgendaCRM_(lista) {
+    var podeCriar = ESTADO.usuario.permissoes.crm.criar;
+    var podeGerenciar = podeGerenciarCRMCliente_();
+    var agora = new Date();
+    var limiteHoje = new Date(); limiteHoje.setHours(23, 59, 59, 999);
+    var limite7dias = new Date(); limite7dias.setDate(limite7dias.getDate() + 7);
+
+    var atrasadas = [], hoje = [], proximos7 = [], depois = [], concluidas = [];
+    lista.forEach(function (a) {
+      if (a.concluida) { concluidas.push(a); return; }
+      var data = new Date(a.dataHora);
+      if (data < agora) atrasadas.push(a);
+      else if (data <= limiteHoje) hoje.push(a);
+      else if (data <= limite7dias) proximos7.push(a);
+      else depois.push(a);
+    });
+
+    var html = '<div class="barra-acoes">';
+    if (podeCriar) html += '<button class="botao-primario" style="width:auto;" onclick="abrirFormularioNovaAtividade_()">+ Nova Atividade</button>';
+    if (podeGerenciar) html += '<button class="botao-secundario" onclick="alternarFiltroAgendaCRM_()">' + (AGENDA_FILTRO_MINHAS ? 'Mostrar Todas' : 'Mostrar Só Minhas') + '</button>';
+    html += '</div><div id="form-nova-atividade"></div>';
+
+    html += desenharGrupoAtividadesCRM_('Atrasadas', atrasadas, true);
+    html += desenharGrupoAtividadesCRM_('Hoje', hoje, false);
+    html += desenharGrupoAtividadesCRM_('Próximos 7 dias', proximos7, false);
+    html += desenharGrupoAtividadesCRM_('Depois', depois, false);
+    if (concluidas.length) html += desenharGrupoAtividadesCRM_('Concluídas recentemente', concluidas.slice(-10).reverse(), false);
+    if (atrasadas.length + hoje.length + proximos7.length + depois.length + concluidas.length === 0) {
+      html += '<div class="cartao"><p style="color:var(--texto-suave); text-align:center;">Nenhuma atividade agendada ainda.</p></div>';
+    }
+
+    document.getElementById('crm-corpo').innerHTML = html;
+  }
+
+  function desenharGrupoAtividadesCRM_(titulo, lista, destaqueAtraso) {
+    if (lista.length === 0) return '';
+    var html = '<div class="cartao"><h3 style="margin-top:0;' + (destaqueAtraso ? 'color:var(--erro);' : '') + '">' + titulo + ' (' + lista.length + ')</h3>';
+    lista.forEach(function (a) {
+      html += '<div style="border-top:1px solid var(--borda, #e4e7ec); padding:10px 0;">' +
+        '<div style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:6px;">' +
+        '<strong>' + escaparHtml(a.titulo) + '</strong>' +
+        '<span class="selo selo-prospecto">' + escaparHtml(a.tipo) + '</span>' +
+        '</div>' +
+        '<p style="margin:4px 0 0; font-size:13px; color:var(--texto-suave);">' +
+        escaparHtml(a.nomeCliente) + ' &nbsp;|&nbsp; ' + formatarDataHoraBrCliente_(a.dataHora) + ' &nbsp;|&nbsp; ' + escaparHtml(a.nomeResponsavel) +
+        '</p>' +
+        (a.descricao ? '<p style="margin:4px 0 0;">' + escaparHtml(a.descricao) + '</p>' : '');
+      if (!a.concluida) {
+        html += '<div style="margin-top:8px;">' +
+          '<button class="botao-primario" style="width:auto;" onclick="concluirAtividadeCRM_(\'' + a.id + '\')">Concluir</button> ' +
+          '<button class="botao-perigo" onclick="excluirAtividadeCRM_(\'' + a.id + '\')">Excluir</button>' +
+          '</div>';
+      }
+      html += '</div>';
+    });
+    html += '</div>';
+    return html;
+  }
+
+  function alternarFiltroAgendaCRM_() {
+    AGENDA_FILTRO_MINHAS = !AGENDA_FILTRO_MINHAS;
+    carregarAgendaCRM_();
+  }
+
+  function abrirFormularioNovaAtividade_() {
+    var box = document.getElementById('form-nova-atividade');
+    if (box.innerHTML) { box.innerHTML = ''; return; }
+    var dataDefault = new Date().toISOString().slice(0, 10);
+    box.innerHTML = '<div class="cartao">' +
+      '<h3 style="margin-top:0;">Nova Atividade</h3>' +
+      '<label>Cliente</label><select id="ativ-cliente"><option value="">Selecione...</option>' + opcoesClientesCRM_() + '</select>' +
+      '<label>Tipo</label><select id="ativ-tipo">' +
+      ['Prospecção', 'Ligação', 'Reunião', 'Email', 'Tarefa'].map(function (t) { return '<option value="' + t + '">' + t + '</option>'; }).join('') +
+      '</select>' +
+      '<label>Título</label><input type="text" id="ativ-titulo" placeholder="Ex: Ligar para follow-up">' +
+      '<label>Descrição (opcional)</label><textarea id="ativ-descricao" rows="2"></textarea>' +
+      '<div style="display:flex; gap:12px; flex-wrap:wrap;">' +
+      '<div style="flex:1;"><label>Data</label><input type="date" id="ativ-data" value="' + dataDefault + '"></div>' +
+      '<div style="flex:1;"><label>Hora</label><input type="time" id="ativ-hora" value="09:00"></div>' +
+      '</div>' +
+      '<label>Responsável</label><select id="ativ-responsavel">' + opcoesUsuariosCRM_() + '</select>' +
+      '<div id="ativ-erro" class="mensagem-erro"></div>' +
+      '<button class="botao-primario" style="width:auto;" onclick="salvarAtividadeCRM_()">Agendar</button> ' +
+      '<button class="botao-secundario" onclick="document.getElementById(\'form-nova-atividade\').innerHTML=\'\'">Cancelar</button>' +
+      '</div>';
+  }
+
+  function salvarAtividadeCRM_() {
+    var erroBox = document.getElementById('ativ-erro');
+    erroBox.style.display = 'none';
+    var data = document.getElementById('ativ-data').value;
+    var hora = document.getElementById('ativ-hora').value || '00:00';
+    var dados = {
+      clienteId: document.getElementById('ativ-cliente').value,
+      tipo: document.getElementById('ativ-tipo').value,
+      titulo: document.getElementById('ativ-titulo').value.trim(),
+      descricao: document.getElementById('ativ-descricao').value.trim(),
+      dataHora: data ? (data + 'T' + hora) : '',
+      responsavelId: document.getElementById('ativ-responsavel').value
+    };
+    google.script.run
+      .withSuccessHandler(function () { mostrarAviso('Atividade agendada.', 'sucesso'); carregarAgendaCRM_(); })
+      .withFailureHandler(function (erro) {
+        erroBox.textContent = erro.message || 'Erro ao agendar atividade.';
+        erroBox.style.display = 'block';
+      })
+      .criarAtividadeCRM(ESTADO.token, dados);
+  }
+
+  function concluirAtividadeCRM_(id) {
+    google.script.run
+      .withSuccessHandler(function () { mostrarAviso('Atividade concluída.', 'sucesso'); carregarAgendaCRM_(); })
+      .withFailureHandler(mostrarErroGeral)
+      .concluirAtividadeCRM(ESTADO.token, id);
+  }
+
+  function excluirAtividadeCRM_(id) {
+    if (!confirm('Excluir esta atividade?')) return;
+    google.script.run
+      .withSuccessHandler(function () { mostrarAviso('Atividade excluída.', 'sucesso'); carregarAgendaCRM_(); })
+      .withFailureHandler(mostrarErroGeral)
+      .excluirAtividadeCRM(ESTADO.token, id);
+  }
+
+  // ---------- Relatórios ----------
+
+  function carregarRelatoriosCRM_() {
+    google.script.run
+      .withSuccessHandler(desenharRelatoriosCRM_)
+      .withFailureHandler(mostrarErroGeral)
+      .obterRelatorioFunil(ESTADO.token);
+  }
+
+  function desenharRelatoriosCRM_(rel) {
+    var maiorValor = Math.max.apply(null, rel.etapasOrdem.map(function (e) { return rel.porEtapa[e].valorTotal; }).concat([1]));
+
+    var html = '<div class="cartao"><h3 style="margin-top:0;">Funil por Etapa</h3>';
+    rel.etapasOrdem.forEach(function (e) {
+      var info = rel.porEtapa[e];
+      var largura = Math.round((info.valorTotal / maiorValor) * 100);
+      html += '<div style="margin-bottom:10px;">' +
+        '<div style="display:flex; justify-content:space-between; font-size:13px;"><strong>' + e + '</strong><span>' + info.contagem + ' · ' + formatarMoeda(info.valorTotal) + '</span></div>' +
+        '<div class="barra-relatorio-fundo"><div class="barra-relatorio-preenchimento" style="width:' + largura + '%;"></div></div>' +
+        '</div>';
+    });
+    html += '</div>';
+
+    html += '<div class="cartao"><h3 style="margin-top:0;">Tempo Médio por Etapa</h3>';
+    rel.etapasOrdem.forEach(function (e) {
+      if (e === 'Ganho' || e === 'Perdido') return;
+      var diasEtapaRel = (rel.tempoMedioPorEtapa && rel.tempoMedioPorEtapa[e]) || 0;
+      html += '<div style="display:flex; justify-content:space-between; font-size:13px; margin-bottom:10px;"><span>' + e + '</span><span>' + (diasEtapaRel > 0 ? diasEtapaRel + ' dias' : '—') + '</span></div>';
+    });
+    html += '</div>';
+
+    html += '<div class="cartao"><h3 style="margin-top:0;">Taxa de Conversão</h3>' +
+      '<p style="font-size:28px; font-weight:700; margin:0;">' + (rel.taxaConversao * 100).toFixed(1) + '%</p>' +
+      '<p style="color:var(--texto-suave); margin:4px 0 0;">de negócios fechados (ganhos vs. perdidos)</p></div>';
+
+    html += '<div class="cartao"><h3 style="margin-top:0;">Motivos de Perda</h3>';
+    if (rel.motivosPerda.length === 0) html += '<p style="color:var(--texto-suave);">Nenhuma oportunidade perdida ainda.</p>';
+    rel.motivosPerda.forEach(function (m) {
+      html += '<div style="display:flex; justify-content:space-between; padding:6px 0; border-top:1px solid var(--borda, #e4e7ec);">' +
+        '<span>' + escaparHtml(m.motivo) + '</span><span>' + m.contagem + '</span></div>';
+    });
+    html += '</div>';
+
+    html += '<div class="cartao"><h3 style="margin-top:0;">Desempenho por Responsável</h3>' +
+      '<div style="overflow-x:auto;"><table><thead><tr><th>Responsável</th><th>Abertas</th><th>Ganhas</th><th>Perdidas</th><th>Valor Ganho</th><th>Conversão</th></tr></thead><tbody>';
+    rel.responsaveis.forEach(function (r) {
+      html += '<tr><td>' + escaparHtml(r.nome) + '</td><td>' + r.abertas + '</td><td>' + r.ganhas + '</td><td>' + r.perdidas + '</td>' +
+        '<td>' + formatarMoeda(r.valorGanho) + '</td><td>' + (r.taxaConversao * 100).toFixed(0) + '%</td></tr>';
+    });
+    if (rel.responsaveis.length === 0) html += '<tr><td colspan="6" style="text-align:center; color:var(--texto-suave);">Sem dados ainda.</td></tr>';
+    html += '</tbody></table></div></div>';
+
+    document.getElementById('crm-corpo').innerHTML = html;
+  }
+</script>

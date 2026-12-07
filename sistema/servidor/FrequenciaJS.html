@@ -1,0 +1,445 @@
+<script>
+  // ================== MÓDULO FREQUÊNCIA (ESPELHO DE PONTO) ==================
+  var FREQ = { mes: null, resumo: [], espelho: null };
+
+  function freqMesAtual_() {
+    var d = new Date();
+    return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2);
+  }
+
+  function freqHHMM_(h) {
+    h = Number(h) || 0;
+    if (!h) return '—';
+    var m = Math.round(h * 60);
+    return Math.floor(m / 60) + ':' + ('0' + (m % 60)).slice(-2);
+  }
+
+  function freqDataBr_(iso) { var p = String(iso).split('-'); return p[2] + '/' + p[1]; }
+
+  function freqMesExtenso_(mes) {
+    var n = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'];
+    var p = mes.split('-'); return n[Number(p[1]) - 1] + '/' + p[0];
+  }
+
+  function renderizarModuloFrequencia(conteudo) {
+    FREQ.mes = FREQ.mes || freqMesAtual_();
+    var perm = ESTADO.usuario.permissoes.frequencia || {};
+    conteudo.innerHTML =
+      '<h2>Frequência</h2>' +
+      '<div class="barra-acoes" style="justify-content:flex-start; gap:8px; flex-wrap:wrap; align-items:flex-end;">' +
+      '<div><label>Mês</label><input type="month" id="freq-mes" value="' + FREQ.mes + '" onchange="freqTrocarMes_()" style="margin:0;"></div>' +
+      (perm.criar ? '<button class="botao-primario" style="width:auto;" onclick="freqGerar_()">Gerar/atualizar a partir dos RDOs</button>' : '') +
+      '<button class="botao-secundario" style="width:auto;" onclick="appcAbrir_()">📱 App de Campo</button>' +
+      '</div>' +
+      '<div id="freq-corpo">Carregando...</div>';
+    freqCarregarResumo_();
+  }
+
+  function freqTrocarMes_() {
+    FREQ.mes = document.getElementById('freq-mes').value || freqMesAtual_();
+    if (FREQ.espelho) freqAbrirEspelho_(FREQ.espelho.funcionario.id); else freqCarregarResumo_();
+  }
+
+  function freqGerar_() {
+    if (!confirm('Gerar o espelho de ' + freqMesExtenso_(FREQ.mes) + ' a partir dos RDOs?\nDias editados manualmente serão mantidos.')) return;
+    var fid = FREQ.espelho ? FREQ.espelho.funcionario.id : null;
+    google.script.run
+      .withSuccessHandler(function (r) {
+        mostrarAviso(r.gerados + ' dia(s) gerado(s)' + (r.preservadosManuais ? ', ' + r.preservadosManuais + ' manual(is) mantido(s)' : '') + '.', 'sucesso');
+        if (fid) freqAbrirEspelho_(fid); else freqCarregarResumo_();
+      })
+      .withFailureHandler(mostrarErroGeral)
+      .gerarEspelhoPonto(ESTADO.token, FREQ.mes, fid);
+  }
+
+  // ---------- Resumo do mês ----------
+
+  function freqCarregarResumo_() {
+    FREQ.espelho = null;
+    document.getElementById('freq-corpo').innerHTML = 'Carregando...';
+    google.script.run
+      .withSuccessHandler(function (lista) { FREQ.resumo = lista; freqDesenharResumo_(); })
+      .withFailureHandler(mostrarErroGeral)
+      .listarResumoFrequencia(ESTADO.token, FREQ.mes);
+  }
+
+  function freqDesenharResumo_() {
+    var html = '<div class="cartao"><h3 style="margin-top:0;">Resumo — ' + freqMesExtenso_(FREQ.mes) + '</h3>' +
+      '<div style="overflow-x:auto;"><table><thead><tr><th>Funcionário</th><th>Vínculo</th><th>Dias trab.</th><th>Faltas</th><th>Just./Atest.</th>' +
+      '<th>Normais</th><th>HE 50%</th><th>HE 100%</th><th>Noturnas</th><th></th></tr></thead><tbody>';
+    if (!FREQ.resumo.length) html += '<tr><td colspan="10" style="text-align:center; color:var(--texto-suave);">Nenhum funcionário.</td></tr>';
+    FREQ.resumo.forEach(function (r) {
+      var t = r.totais, f = r.funcionario;
+      html += '<tr><td>' + escaparHtml(f.nome) + (f.ativo ? '' : ' <span class="selo selo-inativo">Inativo</span>') + '</td>' +
+        '<td>' + escaparHtml(f.vinculo === 'Terceirizado' ? 'Terceirizado' : f.vinculo === 'PessoaConfianca' ? 'Pessoa de Confiança' : 'Próprio') + '</td>' +
+        '<td>' + t.diasTrabalhados + '</td><td>' + (t.faltas || '—') + '</td><td>' + (t.faltasJustificadas || '—') + '</td>' +
+        '<td>' + freqHHMM_(t.horasNormais) + '</td><td>' + freqHHMM_(t.horasExtra50) + '</td><td>' + freqHHMM_(t.horasExtra100) + '</td><td>' + freqHHMM_(t.horasNoturnas) + '</td>' +
+        '<td><button class="botao-secundario" onclick="freqAbrirEspelho_(\'' + f.id + '\')">Espelho</button></td></tr>';
+    });
+    html += '</tbody></table></div></div>';
+    document.getElementById('freq-corpo').innerHTML = html;
+  }
+
+  // ---------- Espelho de um funcionário ----------
+
+  function freqAbrirEspelho_(fid) {
+    document.getElementById('freq-corpo').innerHTML = 'Carregando...';
+    google.script.run
+      .withSuccessHandler(function (e) { FREQ.espelho = e; freqDesenharEspelho_(); })
+      .withFailureHandler(mostrarErroGeral)
+      .obterEspelhoPonto(ESTADO.token, FREQ.mes, fid);
+  }
+
+  function freqDesenharEspelho_() {
+    var e = FREQ.espelho, f = e.funcionario;
+    var podeEditar = (ESTADO.usuario.permissoes.frequencia || {}).editar;
+    var cs = 'padding:2px 4px; margin:0; height:28px; font-size:12px;';
+    var html = '<div class="barra-acoes" style="justify-content:flex-start; gap:8px;">' +
+      '<button class="botao-secundario" onclick="freqCarregarResumo_()">&larr; Resumo</button>' +
+      '<button class="botao-secundario" onclick="freqImprimir_()">Imprimir espelho</button>' +
+      '<label style="display:flex;align-items:center;gap:4px;font-size:13px;margin:0;"><input type="checkbox" style="width:auto;margin:0;"' + (FREQ.compararTodos ? ' checked' : '') + ' onchange="FREQ.compararTodos=this.checked;freqDesenharEspelho_()"> Comparar RDO × batida em todos os dias</label>' +
+      freqResumoDivergencias_(e) + '</div>' +
+      '<div class="cartao"><h3 style="margin-top:0;">' + escaparHtml(f.nome) + ' — ' + freqMesExtenso_(e.mesAno) + '</h3>' +
+      '<p style="color:var(--texto-suave); margin-top:-6px;">' + escaparHtml(f.funcao || '') + (f.cpf ? ' · CPF ' + escaparHtml(f.cpf) : '') +
+      (podeEditar ? ' · <i>edite direto na linha; salva automaticamente</i>' : '') + '</p>' + freqLegendaHtml_() +
+      '<div style="overflow-x:auto;"><table style="font-size:12px;"><thead><tr><th>Data</th><th>Dia</th><th>Obra</th><th>Situação</th><th>Ent.1</th><th>Saí.1</th><th>Ent.2</th><th>Saí.2</th><th>Ent.3</th><th>Saí.3</th><th>Fer.</th>' +
+      '<th>Trab.</th><th>Normais</th><th>HE50</th><th>HE100</th><th>Not.</th><th>Obs.</th><th>Origem</th></tr></thead><tbody>';
+    e.dias.forEach(function (d, idx) {
+      var r = d.registro || {};
+      var fds = d.diaSemana === 'Sáb' || d.diaSemana === 'Dom' || r.feriado;
+      html += '<tr id="freq-l-' + idx + '" style="' + (fds ? 'background:var(--fundo-suave, #f5f5f5);' : '') + '">' +
+        '<td>' + freqDataBr_(d.data) + '</td><td>' + d.diaSemana + '</td><td style="font-size:11px; max-width:160px;">' + escaparHtml(d.obras || '') + '</td>';
+      if (podeEditar) {
+        var ch = ' onchange="freqSalvarLinha_(' + idx + ')"';
+        html += '<td><select id="freq-' + idx + '-situacao" style="' + cs + 'width:120px;"' + ch + '><option value="">—</option>' +
+          e.situacoes.map(function (s) { return '<option' + (r.situacao === s ? ' selected' : '') + '>' + s + '</option>'; }).join('') + '</select></td>' +
+          ['entrada1', 'saida1', 'entrada2', 'saida2', 'entrada3', 'saida3'].map(function (k, j) {
+            return '<td style="white-space:nowrap;"><input type="time" id="freq-' + idx + '-' + k + '" value="' + (r[k] || '') + '" style="' + cs + 'width:86px;"' + ch + '><span id="freq-' + idx + '-m-' + k + '">' + freqMarcaHtml_(freqOrigensDia_(r)[j]) + '</span></td>';
+          }).join('') +
+          '<td><input type="checkbox" id="freq-' + idx + '-feriado"' + (r.feriado ? ' checked' : '') + ' style="width:auto; margin:0;"' + ch + '></td>';
+      } else {
+        html += '<td>' + escaparHtml(r.situacao || '—') + '</td>' +
+          ['entrada1', 'saida1', 'entrada2', 'saida2', 'entrada3', 'saida3'].map(function (k, j) { return '<td style="white-space:nowrap;">' + (r[k] || '') + (r[k] ? freqMarcaHtml_(freqOrigensDia_(r)[j]) : '') + '</td>'; }).join('') +
+          '<td>' + (r.feriado ? 'Sim' : '') + '</td>';
+      }
+      html += '<td id="freq-' + idx + '-ht">' + freqHHMM_(r.horasTrabalhadas) + '</td><td id="freq-' + idx + '-hn">' + freqHHMM_(r.horasNormais) + '</td>' +
+        '<td id="freq-' + idx + '-h50">' + freqHHMM_(r.horasExtra50) + '</td><td id="freq-' + idx + '-h100">' + freqHHMM_(r.horasExtra100) + '</td>' +
+        '<td id="freq-' + idx + '-hnot">' + freqHHMM_(r.horasNoturnas) + '</td>' +
+        '<td>' + (podeEditar ? '<input type="text" id="freq-' + idx + '-obs" value="' + escaparHtml(r.observacao || '') + '" style="' + cs + 'width:120px;" onchange="freqSalvarLinha_(' + idx + ')">' : escaparHtml(r.observacao || '')) + '</td>' +
+        '<td id="freq-' + idx + '-origem" style="white-space:nowrap;">' + freqOrigemHtml_(r, idx, podeEditar) + '</td></tr>' +
+        freqComparacaoHtml_(d, idx, podeEditar);
+    });
+    html += '</tbody><tfoot><tr style="font-weight:bold;" id="freq-totais"></tr></tfoot></table></div></div>';
+    document.getElementById('freq-corpo').innerHTML = html;
+    freqAtualizarTotais_();
+  }
+
+  // Origem de cada marcação: R = RDO, B = batida no app, M = manual
+  var FREQ_ORIG = { RDO: ['R', 'RDO', '#1565c0', '#e3f0fd'], App: ['B', 'Batida', '#1b7f3b', '#e6f6ec'], Manual: ['M', 'Manual', '#b35c00', '#fff1e0'] };
+  var FREQ_HORAS = ['entrada1', 'saida1', 'entrada2', 'saida2', 'entrada3', 'saida3'];
+  function freqOrigensDia_(r) {
+    var m = Array.isArray(r.origemMarcacoes) ? r.origemMarcacoes : FREQ_HORAS.map(function (k) { return r[k] ? (r.origem || 'RDO') : ''; });
+    return FREQ_HORAS.map(function (k, j) { return r[k] ? (m[j] || r.origem || 'RDO') : ''; });
+  }
+  function freqMarcaHtml_(o) {
+    var x = FREQ_ORIG[o]; if (!x) return '';
+    return '<span title="' + x[1] + '" style="display:inline-block;min-width:15px;padding:0 3px;margin-left:2px;border-radius:4px;font-size:10px;font-weight:700;line-height:15px;text-align:center;color:' + x[2] + ';background:' + x[3] + ';border:1px solid ' + x[2] + '55;">' + x[0] + '</span>';
+  }
+  function freqLegendaHtml_() {
+    return '<p style="font-size:12px; margin:4px 0 8px;">Origem de cada marcação: ' + ['RDO', 'App', 'Manual'].map(function (o) { return freqMarcaHtml_(o) + ' ' + FREQ_ORIG[o][1] + (o === 'App' ? ' (ponto no app)' : o === 'Manual' ? ' (digitada/alterada)' : ' (apontamento do diário)'); }).join(' &nbsp; ') + '</p>';
+  }
+  function freqOrigemHtml_(r, idx, podeEditar) {
+    if (!r.origem) return '';
+    var os = freqOrigensDia_(r).filter(function (o, i, a) { return o && a.indexOf(o) === i; });
+    if (!os.length) os = [r.origem];
+    return os.map(function (o) { var x = FREQ_ORIG[o] || [o, o, '#555', '#eee']; return '<span class="selo" style="background:' + x[3] + ';color:' + x[2] + ';">' + x[1] + '</span>'; }).join(' ') +
+      (podeEditar && r.origem === 'Manual' ? ' <button class="botao-secundario" style="padding:2px 6px;" title="Desfazer a edição e voltar ao RDO / batidas" onclick="freqRestaurarDia_(' + idx + ')">↺</button>' : '');
+  }
+  // ---------- comparação RDO × batida, lado a lado com cada marcação ----------
+  function freqDiverge_(c) {
+    return !!(c && c.rdo && c.batida && c.rdo.join('|') !== c.batida.join('|'));
+  }
+  function freqResumoDivergencias_(e) {
+    var n = e.dias.filter(function (d) { return freqDiverge_(d.comparar); }).length;
+    return n ? '<span class="selo" style="background:#fff1e0;color:#b35c00;">' + n + ' dia(s) com RDO diferente da batida</span>' : '';
+  }
+  function freqComparacaoHtml_(d, idx, podeEditar) {
+    var c = d.comparar;
+    if (!c || !(freqDiverge_(c) || FREQ.compararTodos)) return '';
+    var r = d.registro || {};
+    var linha = function (lado, horas, o) {
+      var x = FREQ_ORIG[o];
+      var cel = FREQ_HORAS.map(function (k, j) {
+        var h = horas ? horas[j] : '';
+        if (!h) return '<td style="padding:1px 4px;color:#bbb;">—</td>';
+        var igual = r[k] === h;
+        var st = 'display:inline-block;padding:1px 6px;border-radius:4px;font-size:11px;font-weight:600;color:' + x[2] + ';background:' + (igual ? x[3] : '#fff') + ';border:1px ' + (igual ? 'solid' : 'dashed') + ' ' + x[2] + ';' + (podeEditar ? 'cursor:pointer;' : '');
+        return '<td style="padding:1px 4px;"><span style="' + st + '"' + (podeEditar ? ' title="Usar ' + h + ' (' + x[1] + ') nesta marcação" onclick="freqUsarHora_(' + idx + ',' + j + ',\'' + lado + '\')"' : '') + '>' + h + '</span></td>';
+      }).join('');
+      return '<tr class="freq-cmp" style="font-size:11px;background:' + x[3] + '66;"><td colspan="3"></td><td style="padding:1px 4px;white-space:nowrap;">' + freqMarcaHtml_(o) + ' <b style="color:' + x[2] + ';">' + x[1] + '</b></td>' + cel +
+        '<td colspan="8" style="padding:1px 4px;">' + (horas ? (podeEditar ? '<button class="botao-secundario" style="padding:1px 8px;font-size:11px;" onclick="freqUsarLado_(' + idx + ',\'' + lado + '\')">Manter ' + x[1] + '</button>' : '') : '<i style="color:#999;">sem ' + (lado === 'rdo' ? 'apontamento no RDO' : 'batida no app') + '</i>') + '</td></tr>';
+    };
+    return linha('rdo', c.rdo, 'RDO') + linha('batida', c.batida, 'App');
+  }
+  function freqUsarHora_(idx, j, lado) {
+    var c = FREQ.espelho.dias[idx].comparar || {}, horas = c[lado];
+    if (!horas || !horas[j]) return;
+    document.getElementById('freq-' + idx + '-' + FREQ_HORAS[j]).value = horas[j];
+    freqSalvarLinha_(idx);
+  }
+  function freqUsarLado_(idx, lado) {
+    var c = FREQ.espelho.dias[idx].comparar || {}, horas = c[lado];
+    if (!horas) return;
+    FREQ_HORAS.forEach(function (k, j) { document.getElementById('freq-' + idx + '-' + k).value = horas[j] || ''; });
+    var sit = document.getElementById('freq-' + idx + '-situacao');
+    if (sit && !sit.value) sit.value = 'Trabalhado';
+    freqSalvarLinha_(idx);
+  }
+
+  function freqAtualizarMarcas_(idx, r) {
+    var os = freqOrigensDia_(r);
+    FREQ_HORAS.forEach(function (k, j) { var el = document.getElementById('freq-' + idx + '-m-' + k); if (el) el.innerHTML = freqMarcaHtml_(os[j]); });
+  }
+
+  function freqAtualizarTotais_() {
+    var t = { d: 0, f: 0, j: 0, ht: 0, hn: 0, h50: 0, h100: 0, hnot: 0 };
+    FREQ.espelho.dias.forEach(function (d) {
+      var r = d.registro; if (!r) return;
+      if (r.situacao === 'Falta') t.f++; else if (r.situacao === 'Falta justificada' || r.situacao === 'Atestado') t.j++;
+      if (r.horasTrabalhadas > 0) t.d++;
+      t.ht += r.horasTrabalhadas || 0; t.hn += r.horasNormais || 0; t.h50 += r.horasExtra50 || 0; t.h100 += r.horasExtra100 || 0; t.hnot += r.horasNoturnas || 0;
+    });
+    FREQ.espelho.totais = { diasTrabalhados: t.d, faltas: t.f, faltasJustificadas: t.j, horasTrabalhadas: t.ht, horasNormais: t.hn, horasExtra50: t.h50, horasExtra100: t.h100, horasNoturnas: t.hnot };
+    document.getElementById('freq-totais').innerHTML = '<td colspan="11">Totais — ' + t.d + ' dia(s) trabalhado(s), ' + t.f + ' falta(s), ' + t.j + ' justificada(s)</td>' +
+      '<td>' + freqHHMM_(t.ht) + '</td><td>' + freqHHMM_(t.hn) + '</td><td>' + freqHHMM_(t.h50) + '</td><td>' + freqHHMM_(t.h100) + '</td><td>' + freqHHMM_(t.hnot) + '</td><td colspan="2"></td>';
+  }
+
+  var FREQ_TIMERS = {};
+  function freqSalvarLinha_(idx) {
+    clearTimeout(FREQ_TIMERS[idx]);
+    FREQ_TIMERS[idx] = setTimeout(function () { freqEnviarLinha_(idx); }, 600);
+  }
+
+  function freqEnviarLinha_(idx) {
+    var e = FREQ.espelho, d = e.dias[idx];
+    var v = function (k) { return document.getElementById('freq-' + idx + '-' + k).value; };
+    var dados = { funcionarioId: e.funcionario.id, data: d.data, situacao: v('situacao'), feriado: document.getElementById('freq-' + idx + '-feriado').checked, observacao: v('obs').trim() };
+    var incompleto = false;
+    for (var k = 1; k <= 3; k++) {
+      dados['entrada' + k] = v('entrada' + k); dados['saida' + k] = v('saida' + k);
+      if (!!dados['entrada' + k] !== !!dados['saida' + k]) incompleto = true;
+    }
+    var temHora = dados.entrada1 || dados.entrada2 || dados.entrada3;
+    if (!dados.situacao) dados.situacao = temHora ? 'Trabalhado' : '';
+    var linha = document.getElementById('freq-l-' + idx), origem = document.getElementById('freq-' + idx + '-origem');
+    if (incompleto || !dados.situacao) { linha.style.outline = '2px solid var(--laranja, orange)'; return; }
+    linha.style.outline = '';
+    document.getElementById('freq-' + idx + '-situacao').value = dados.situacao;
+    origem.innerHTML = '<span style="color:var(--texto-suave);">salvando…</span>';
+    google.script.run
+      .withSuccessHandler(function (res) {
+        d.registro = res.registro;
+        var r = res.registro;
+        document.getElementById('freq-' + idx + '-ht').textContent = freqHHMM_(r.horasTrabalhadas);
+        document.getElementById('freq-' + idx + '-hn').textContent = freqHHMM_(r.horasNormais);
+        document.getElementById('freq-' + idx + '-h50').textContent = freqHHMM_(r.horasExtra50);
+        document.getElementById('freq-' + idx + '-h100').textContent = freqHHMM_(r.horasExtra100);
+        document.getElementById('freq-' + idx + '-hnot').textContent = freqHHMM_(r.horasNoturnas);
+        origem.innerHTML = freqOrigemHtml_(r, idx, true);
+        freqAtualizarMarcas_(idx, r);
+        freqAtualizarTotais_();
+        freqRedesenharComparacao_(idx);
+      })
+      .withFailureHandler(function (err) { linha.style.outline = '2px solid var(--erro, red)'; origem.innerHTML = ''; mostrarErroGeral(err); })
+      .salvarDiaEspelho(ESTADO.token, dados);
+  }
+
+  function freqRedesenharComparacao_(idx) {
+    var tr = document.getElementById('freq-l-' + idx);
+    while (tr.nextElementSibling && tr.nextElementSibling.className === 'freq-cmp') tr.parentNode.removeChild(tr.nextElementSibling);
+    tr.insertAdjacentHTML('afterend', freqComparacaoHtml_(FREQ.espelho.dias[idx], idx, true));
+  }
+
+  function freqRestaurarDia_(idx) {
+    var e = FREQ.espelho, d = e.dias[idx];
+    if (!confirm('Descartar a edição manual de ' + freqDataBr_(d.data) + ' e voltar ao apontado nos RDOs?')) return;
+    google.script.run
+      .withSuccessHandler(function () { mostrarAviso('Dia restaurado.', 'sucesso'); freqAbrirEspelho_(e.funcionario.id); })
+      .withFailureHandler(mostrarErroGeral)
+      .restaurarDiaEspelho(ESTADO.token, e.funcionario.id, d.data);
+  }
+
+  function freqImprimir_() {
+    var e = FREQ.espelho, f = e.funcionario, t = e.totais;
+    var linhas = e.dias.map(function (d) {
+      var r = d.registro || {};
+      return '<tr><td>' + freqDataBr_(d.data) + '</td><td>' + d.diaSemana + '</td><td>' + escaparHtml(d.obras || '') + '</td><td>' + (r.situacao || '') + '</td>' +
+        ['entrada1', 'saida1', 'entrada2', 'saida2', 'entrada3', 'saida3'].map(function (k, j) { return '<td>' + (r[k] || '') + (r[k] ? ' <sup>' + (FREQ_ORIG[freqOrigensDia_(r)[j]] || [''])[0] + '</sup>' : '') + '</td>'; }).join('') +
+        '<td>' + freqHHMM_(r.horasNormais) + '</td><td>' + freqHHMM_(r.horasExtra50) + '</td><td>' + freqHHMM_(r.horasExtra100) + '</td><td>' + freqHHMM_(r.horasNoturnas) + '</td></tr>';
+    }).join('');
+    var w = window.open('', '_blank');
+    w.document.write('<html><head><title>Espelho de Ponto</title><style>body{font-family:Arial;font-size:11px;margin:20px}table{border-collapse:collapse;width:100%}td,th{border:1px solid #999;padding:3px;text-align:center}h2,p{margin:4px 0}.ass{margin-top:50px;display:flex;justify-content:space-around}.ass div{border-top:1px solid #000;width:40%;text-align:center;padding-top:4px}</style></head><body>' +
+      '<h2>Espelho de Ponto — ' + freqMesExtenso_(e.mesAno) + '</h2><p><b>' + escaparHtml(e.empresa) + '</b></p>' +
+      '<p>Funcionário: <b>' + escaparHtml(f.nome) + '</b> · Função: ' + escaparHtml(f.funcao || '-') + ' · CPF: ' + escaparHtml(f.cpf || '-') + ' · Admissão: ' + (f.admissao ? f.admissao.split('-').reverse().join('/') : '-') + '</p>' +
+      '<table><thead><tr><th>Data</th><th>Dia</th><th>Obra</th><th>Situação</th><th>Ent.1</th><th>Saí.1</th><th>Ent.2</th><th>Saí.2</th><th>Ent.3</th><th>Saí.3</th><th>Normais</th><th>HE50</th><th>HE100</th><th>Not.</th></tr></thead><tbody>' + linhas +
+      '<tr style="font-weight:bold"><td colspan="10">Totais: ' + t.diasTrabalhados + ' dias trab., ' + t.faltas + ' faltas, ' + t.faltasJustificadas + ' justificadas</td><td>' + freqHHMM_(t.horasNormais) + '</td><td>' + freqHHMM_(t.horasExtra50) + '</td><td>' + freqHHMM_(t.horasExtra100) + '</td><td>' + freqHHMM_(t.horasNoturnas) + '</td></tr></tbody></table>' +
+      '<p style="font-size:10px;margin-top:6px">Origem das marcações: R = apontamento do RDO · B = batida no app de ponto · M = lançada ou alterada manualmente.</p>' +
+      '<div class="ass"><div>Empregador</div><div>Empregado</div></div><script>window.print()<\/script></body></html>');
+    w.document.close();
+  }
+
+  // ================== APP DE CAMPO (administração) ==================
+  var APPC = { dados: null };
+
+  function appcAbrir_() {
+    FREQ.espelho = null;
+    document.getElementById('freq-corpo').innerHTML = 'Carregando...';
+    google.script.run
+      .withSuccessHandler(function (d) { APPC.dados = d; appcDesenhar_(); })
+      .withFailureHandler(mostrarErroGeral)
+      .appAdminListar(ESTADO.token);
+  }
+
+  function appcDesenhar_() {
+    var d = APPC.dados, perm = ESTADO.usuario.permissoes.frequencia || {}, ed = !!perm.editar;
+    var chk = function (fid, campo, val) { return '<input type="checkbox" style="width:auto;"' + (val ? ' checked' : '') + (ed ? '' : ' disabled') + ' onchange="appcSalvarAcesso_(\'' + fid + '\', false)" id="appc-' + campo + '-' + fid + '">'; };
+    var html = '<div class="cartao" id="appc-ajustes">Carregando solicitações de ajuste...</div>' +
+      '<div class="cartao" id="appc-erros">Carregando envios recusados...</div>' +
+      '<div class="cartao"><div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;"><h3 style="margin:0;">App de Campo — acessos</h3>' +
+      '<button class="botao-secundario" style="width:auto;" onclick="freqCarregarResumo_()">← Voltar ao resumo</button></div>' +
+      '<p style="font-size:12px;color:#666;margin:6px 0;">O funcionário entra no app com o <strong>CPF do cadastro</strong> e o <strong>PIN</strong> gerado aqui. "Lança RDO" libera o diário de obra; "Gestor" pode definir o local (cerca) da obra pelo celular. "Usuário do sistema" libera a aba Gestão (orçamentos, requisições, reembolsos, cadastros) com as permissões do perfil desse usuário.</p>' +
+      '<div style="overflow-x:auto;"><table style="font-size:13px;"><thead><tr><th>Funcionário</th><th>CPF</th><th>Acesso</th><th>Lança RDO</th><th>Gestor</th><th>Usuário do sistema (Gestão)</th><th>PIN</th></tr></thead><tbody>';
+    d.funcionarios.forEach(function (f) {
+      html += '<tr><td>' + escaparHtml(f.nome) + '</td><td>' + (f.cpf ? escaparHtml(f.cpf) : '<span class="selo selo-alerta">sem CPF</span>') + '</td>' +
+        '<td>' + chk(f.id, 'ativo', f.ativo) + '</td><td>' + chk(f.id, 'rdo', f.podeRdo) + '</td><td>' + chk(f.id, 'gestor', f.gestor) + '</td>' +
+        '<td><select id="appc-usu-' + f.id + '" style="margin:0;padding:3px;min-width:150px;"' + (ed ? '' : ' disabled') + ' onchange="appcSalvarAcesso_(\'' + f.id + '\', false)"><option value="">— sem vínculo —</option>' + (d.usuarios || []).map(function (u) { return '<option value="' + u.id + '"' + (String(u.id) === String(f.usuarioId) ? ' selected' : '') + '>' + escaparHtml(u.nome) + '</option>'; }).join('') + '</select></td>' +
+        '<td>' + (f.temPin ? '<span class="selo selo-ativo">definido</span> ' : '') + (ed ? '<button class="botao-secundario" style="width:auto;padding:2px 8px;" onclick="appcSalvarAcesso_(\'' + f.id + '\', true)">' + (f.temPin ? 'Novo PIN' : 'Gerar PIN') + '</button>' : '') + '</td></tr>';
+    });
+    html += '</tbody></table></div></div>';
+
+    html += '<div class="cartao"><h3 style="margin-top:0;">Local das obras (cerca do ponto)</h3>' +
+      '<p style="font-size:12px;color:#666;margin:6px 0;">Cole as coordenadas do Google Maps (clique com o botão direito no local da obra → copie "-23.5, -47.1") no campo Latitude, ou deixe o gestor definir pelo celular estando na obra. O ponto só é aceito dentro do raio.</p>' +
+      '<div style="overflow-x:auto;"><table style="font-size:13px;"><thead><tr><th>Obra</th><th>Latitude</th><th>Longitude</th><th>Raio (m)</th><th></th></tr></thead><tbody>';
+    d.obras.forEach(function (o, i) {
+      html += '<tr><td>' + escaparHtml((o.cliente ? o.cliente + ' – ' : '') + o.titulo) + '</td>' +
+        '<td><input id="appc-lat-' + i + '" value="' + (o.lat !== null && o.lat !== undefined ? o.lat : '') + '" style="width:130px;margin:0;"' + (ed ? '' : ' disabled') + '></td>' +
+        '<td><input id="appc-lng-' + i + '" value="' + (o.lng !== null && o.lng !== undefined ? o.lng : '') + '" style="width:130px;margin:0;"' + (ed ? '' : ' disabled') + '></td>' +
+        '<td><input id="appc-raio-' + i + '" type="number" value="' + (o.raio || 300) + '" style="width:80px;margin:0;"' + (ed ? '' : ' disabled') + '></td>' +
+        '<td>' + (ed ? '<button class="botao-primario" style="width:auto;padding:4px 10px;" onclick="appcSalvarObra_(' + i + ')">Salvar</button> ' : '') +
+        (o.lat !== null ? '<a target="_blank" href="https://www.google.com/maps?q=' + o.lat + ',' + o.lng + '">mapa</a>' : '<span class="selo selo-alerta">sem local</span>') + '</td></tr>';
+    });
+    html += '</tbody></table></div></div>';
+
+    html += '<div class="cartao"><h3 style="margin-top:0;">Últimas batidas de ponto</h3><div style="overflow-x:auto;"><table style="font-size:12px;"><thead><tr><th>Foto</th><th>Quando</th><th>Funcionário</th><th>Tipo</th><th>Obra</th><th>Local</th><th>Justificativa</th></tr></thead><tbody>';
+    if (!d.batidas.length) html += '<tr><td colspan="7">Nenhuma batida ainda.</td></tr>';
+    var temLoc = function (b) { return b.lat !== '' && b.lat !== null && b.lat !== undefined && b.lng !== ''; };
+    d.batidas.forEach(function (b) {
+      var fora = b.dentro === false || b.dentro === 'FALSE';
+      html += '<tr' + (fora ? ' style="background:#fff3e0;"' : '') + '>' +
+        '<td>' + (b.fotoId ? '<a target="_blank" href="https://drive.google.com/file/d/' + b.fotoId + '/view" title="Abrir foto"><img src="https://drive.google.com/thumbnail?id=' + b.fotoId + '&sz=w120" style="width:48px;height:48px;object-fit:cover;border-radius:6px;display:block;" onerror="this.outerHTML=\'📷 ver\'"></a>' : '—') + '</td>' +
+        '<td>' + b.quando + '</td><td>' + escaparHtml(b.nome) + '</td><td>' + escaparHtml(b.tipo) + '</td><td>' + escaparHtml(b.obra) + '</td>' +
+        '<td>' + (temLoc(b) ? '<a target="_blank" href="https://www.google.com/maps?q=' + b.lat + ',' + b.lng + '">📍 mapa</a>' : 'sem GPS') +
+        (b.dist === '' ? '' : '<br><span style="font-size:11px;color:#666;">' + b.dist + ' m da obra' + (b.prec ? ' (±' + b.prec + ' m)' : '') + '</span>') + (fora ? ' <span class="selo selo-alerta">fora</span>' : '') + '</td>' +
+        '<td>' + escaparHtml(b.just) + '</td></tr>';
+    });
+    html += '</tbody></table></div></div>';
+    document.getElementById('freq-corpo').innerHTML = html;
+    appcCarregarAjustes_();
+  }
+
+  function appcSalvarAcesso_(fid, gerarPin) {
+    var v = function (c) { var el = document.getElementById('appc-' + c + '-' + fid); return el ? el.checked : false; };
+    var dados = { ativo: v('ativo') || gerarPin, podeRdo: v('rdo'), gestor: v('gestor'), gerarPin: !!gerarPin };
+    var selU = document.getElementById('appc-usu-' + fid); if (selU) dados.usuarioId = selU.value;
+    if (gerarPin && !confirm('Gerar um novo PIN? O PIN anterior deixa de funcionar.')) return;
+    google.script.run
+      .withSuccessHandler(function (r) {
+        if (r.pin) alert('PIN do funcionário: ' + r.pin + '\n\nAnote e entregue ao funcionário. Ele não será mostrado de novo.');
+        else mostrarAviso('Acesso atualizado.', 'sucesso');
+        appcAbrir_();
+      })
+      .withFailureHandler(mostrarErroGeral)
+      .appAdminSalvarAcesso(ESTADO.token, fid, dados);
+  }
+
+  function appcSalvarObra_(i) {
+    var o = APPC.dados.obras[i];
+    var lat = document.getElementById('appc-lat-' + i).value.trim(), lng = document.getElementById('appc-lng-' + i).value.trim();
+    var par = lat.split(/[,;\s]+/).filter(Boolean);
+    if (par.length === 2 && !lng) { lat = par[0]; lng = par[1]; }
+    google.script.run
+      .withSuccessHandler(function () { mostrarAviso('Local da obra salvo.', 'sucesso'); appcAbrir_(); })
+      .withFailureHandler(mostrarErroGeral)
+      .appAdminSalvarLocalObra(ESTADO.token, o.id, lat, lng, document.getElementById('appc-raio-' + i).value);
+  }
+
+  // ---- solicitações de ajuste de ponto (vindas do app) ----
+  // ---- envios do app que o servidor recusou ----
+  function appcCarregarErros_() {
+    var box = document.getElementById('appc-erros');
+    if (!box) return;
+    google.script.run
+      .withSuccessHandler(function (lista) {
+        var pend = lista.filter(function (x) { return !x.resolvido; }).length;
+        var dt = function (t) { return t ? new Date(t).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : ''; };
+        var html = '<h3 style="margin-top:0;">Envios do app recusados (últimos 60 dias) ' + (pend ? '<span class="selo selo-alerta">' + pend + ' sem resolver</span>' : '') + '</h3>' +
+          '<p style="font-size:12px;color:#666;margin:4px 0 8px;">Pedidos de ajuste, batidas ou RDOs que o funcionário tentou mandar e o sistema não aceitou. Ele vê o erro no celular; aqui fica o registro para o escritório.</p>';
+        if (!lista.length) { box.innerHTML = html + '<p style="color:#666;">Nenhum envio recusado.</p>'; return; }
+        html += '<div style="overflow-x:auto;"><table style="font-size:12px;"><thead><tr><th>Funcionário</th><th>Tipo</th><th>O que ele mandou</th><th>Motivo da recusa</th><th>Tentativas</th><th>Última</th><th>Situação</th></tr></thead><tbody>' +
+          lista.map(function (x) {
+            return '<tr><td>' + escaparHtml(x.nome) + '</td><td>' + escaparHtml(x.tipo) + '</td><td>' + escaparHtml(x.resumo) + '</td><td style="color:#B22222">' + escaparHtml(x.erro) + '</td><td>' + x.tentativas + '</td><td>' + dt(x.ultima) + '</td><td>' + (x.resolvido ? '<span class="selo">' + escaparHtml(x.resolvido) + '</span>' : '<span class="selo selo-alerta">Pendente</span>') + '</td></tr>';
+          }).join('') + '</tbody></table></div>';
+        box.innerHTML = html;
+      })
+      .withFailureHandler(function (e) { box.innerHTML = 'Erro ao carregar envios recusados: ' + escaparHtml(e.message); })
+      .appAdminErrosEnvio(ESTADO.tk);
+  }
+
+  function appcCarregarAjustes_() {
+    var box = document.getElementById('appc-ajustes');
+    appcCarregarErros_();
+    if (!box) return;
+    google.script.run
+      .withSuccessHandler(function (lista) { APPC.ajustes = lista; appcDesenharAjustes_(); })
+      .withFailureHandler(function (e) { box.innerHTML = 'Erro ao carregar: ' + escaparHtml(e.message); })
+      .appAdminAjustes(ESTADO.token);
+  }
+
+  function appcDesenharAjustes_() {
+    var box = document.getElementById('appc-ajustes'), lista = APPC.ajustes || [];
+    var ed = !!(ESTADO.usuario.permissoes.frequencia || {}).editar;
+    var per = function (p) { var o = []; for (var k = 0; k < 6; k += 2) if (p[k]) o.push(p[k] + '–' + p[k + 1]); return o.join(' · ') || '—'; };
+    var pend = lista.filter(function (a) { return a.status === 'Pendente'; }).length;
+    var html = '<h3 style="margin-top:0;">Solicitações de ajuste de ponto ' + (pend ? '<span class="selo selo-alerta">' + pend + ' pendente(s)</span>' : '') + '</h3>';
+    if (!lista.length) { box.innerHTML = html + '<p style="color:#666;">Nenhuma solicitação.</p>'; return; }
+    html += '<div style="overflow-x:auto;"><table style="font-size:13px;"><thead><tr><th>Funcionário</th><th>Dia</th><th>Pedido</th><th>Hoje no espelho</th><th>Motivo</th><th>Situação</th></tr></thead><tbody>';
+    lista.forEach(function (a, i) {
+      var horas = a.status === 'Pendente' && ed
+        ? '<div style="display:flex;gap:3px;flex-wrap:wrap;">' + a.p.map(function (h, k) { return '<input type="time" id="appc-aj-' + i + '-' + k + '" value="' + h + '" style="width:92px;margin:0;padding:3px;">'; }).join('') + '</div>'
+        : per(a.p);
+      html += '<tr' + (a.status === 'Pendente' ? ' style="background:#fff8e1;"' : '') + '><td>' + escaparHtml(a.nome) + '</td>' +
+        '<td>' + a.data.split('-').reverse().join('/') + '</td>' +
+        '<td><strong>' + escaparHtml(a.tipo) + '</strong><br>' + escaparHtml(a.situacao) + '<br>' + horas + '</td>' +
+        '<td>' + (a.atual ? escaparHtml(a.atual.situacao) + '<br>' + per(a.atual.p) + '<br><span style="font-size:11px;color:#666;">' + escaparHtml(a.atual.origem || '') + '</span>' : '<span style="color:#999;">sem registro</span>') + '</td>' +
+        '<td>' + escaparHtml(a.motivo) + (a.fotoId ? '<br><a target="_blank" href="https://drive.google.com/file/d/' + a.fotoId + '/view">📎 anexo</a>' : '') + '</td>' +
+        '<td>' + (a.status === 'Pendente'
+          ? (ed ? '<button class="botao-primario" style="width:auto;padding:4px 10px;" onclick="appcDecidirAjuste_(' + i + ', true)">Aprovar</button> <button class="botao-perigo" style="width:auto;padding:4px 10px;" onclick="appcDecidirAjuste_(' + i + ', false)">Recusar</button>' : '<span class="selo selo-alerta">Pendente</span>')
+          : '<span class="selo ' + (a.status === 'Aprovado' ? 'selo-ativo' : 'selo-alerta') + '">' + a.status + '</span><br><span style="font-size:11px;color:#666;">' + escaparHtml(a.decididoPor) + (a.resposta ? '<br>' + escaparHtml(a.resposta) : '') + '</span>') + '</td></tr>';
+    });
+    box.innerHTML = html + '</tbody></table></div><p style="font-size:12px;color:#666;">Ao aprovar, o dia é gravado no espelho como ajuste manual (com os horários que estiverem nos campos — dá para corrigir antes de aprovar).</p>';
+  }
+
+  function appcDecidirAjuste_(i, aprovar) {
+    var a = APPC.ajustes[i], horarios = null;
+    if (aprovar) {
+      horarios = a.p.map(function (h, k) { var el = document.getElementById('appc-aj-' + i + '-' + k); return el ? el.value : h; });
+      if (!confirm('Aprovar o ajuste de ' + a.nome + ' em ' + a.data.split('-').reverse().join('/') + '?\nO espelho desse dia será substituído.')) return;
+    }
+    var resposta = aprovar ? '' : prompt('Motivo da recusa (o funcionário vai ver no app):', '');
+    if (!aprovar && resposta === null) return;
+    google.script.run
+      .withSuccessHandler(function () { mostrarAviso(aprovar ? 'Ajuste aprovado e aplicado no espelho.' : 'Ajuste recusado.', 'sucesso'); appcCarregarAjustes_(); })
+      .withFailureHandler(mostrarErroGeral)
+      .appAdminDecidirAjuste(ESTADO.token, a.id, aprovar, resposta || '', horarios);
+  }
+</script>

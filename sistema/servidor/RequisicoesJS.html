@@ -1,0 +1,358 @@
+<script>
+  var REQ_ABA_ATIVA = 'compra';
+  var REQ_PROJETOS_CACHE = [];
+  var REQ_CLIENTES_CACHE = [];
+  var REQ_USUARIOS_CACHE = [];
+  var REQ_ITENS_CACHE = [];
+  var REQ_FORMAS_PAGAMENTO_CACHE = [];
+  var REQ_TIPOS_DESPESA_CACHE = [];
+
+  function renderizarModuloRequisicoes(conteudo) {
+    conteudo.innerHTML =
+      '<h2>Requisições</h2>' +
+      '<div class="sub-tabs" id="req-subtabs">' +
+      '<button class="sub-tab ativo" data-tab="compra" onclick="mudarAbaRequisicoes_(\'compra\')">Requisição de Compra</button>' +
+      '<button class="sub-tab" data-tab="reembolso" onclick="mudarAbaRequisicoes_(\'reembolso\')">Solicitação de Reembolso</button>' +
+      '</div><div id="req-subconteudo">Carregando...</div>';
+    REQ_ABA_ATIVA = 'compra';
+    carregarSuporteRequisicoes_(function () { mudarAbaRequisicoes_('compra'); });
+  }
+
+  function mudarAbaRequisicoes_(aba) {
+    REQ_ABA_ATIVA = aba;
+    Array.prototype.forEach.call(document.querySelectorAll('#req-subtabs .sub-tab'), function (b) {
+      b.classList.toggle('ativo', b.dataset.tab === aba);
+    });
+    document.getElementById('req-subconteudo').innerHTML = 'Carregando...';
+    if (aba === 'compra') carregarRequisicoesCompra_();
+    else if (aba === 'reembolso') carregarReembolsos_();
+  }
+
+  function carregarSuporteRequisicoes_(aoTerminar) {
+    var pendentes = 6;
+    function pronto() { if (--pendentes === 0 && aoTerminar) aoTerminar(); }
+    google.script.run.withSuccessHandler(function (r) { REQ_PROJETOS_CACHE = r; pronto(); }).withFailureHandler(mostrarErroGeral).listarProjetosParaSelecao(ESTADO.token);
+    google.script.run.withSuccessHandler(function (r) { REQ_CLIENTES_CACHE = r; pronto(); }).withFailureHandler(mostrarErroGeral).listarClientesParaSelecao(ESTADO.token);
+    google.script.run.withSuccessHandler(function (r) { REQ_USUARIOS_CACHE = r; pronto(); }).withFailureHandler(mostrarErroGeral).listarUsuariosParaSelecao(ESTADO.token);
+    google.script.run.withSuccessHandler(function (r) { REQ_ITENS_CACHE = r; pronto(); }).withFailureHandler(mostrarErroGeral).listarItensParaSelecao(ESTADO.token);
+    google.script.run.withSuccessHandler(function (r) { REQ_FORMAS_PAGAMENTO_CACHE = r; pronto(); }).withFailureHandler(mostrarErroGeral).listarFormasPagamento(ESTADO.token);
+    google.script.run.withSuccessHandler(function (r) { REQ_TIPOS_DESPESA_CACHE = r; pronto(); }).withFailureHandler(mostrarErroGeral).listarTiposDespesaReembolso(ESTADO.token);
+  }
+
+  function podeGerenciarRequisicoesCliente_() {
+    var p = ESTADO.usuario.permissoes;
+    return !!((p.requisicoes && p.requisicoes.editar) || (p.financeiro && p.financeiro.editar));
+  }
+
+  function classeSeloStatusRequisicao_(status) {
+    if (status === 'Ciente') return 'selo-prospecto';
+    if (status === 'Pago') return 'selo-ativo';
+    return 'selo-alerta';
+  }
+
+  function opcoesUsuariosRequisicao_(idSelect) {
+    return REQ_USUARIOS_CACHE.map(function (u) {
+      return '<option value="' + u.id + '"' + (u.id === ESTADO.usuario.id ? ' selected' : '') + '>' +
+        escaparHtml(u.nome) + (u.id === ESTADO.usuario.id ? ' (você)' : '') + '</option>';
+    }).join('');
+  }
+
+  function opcoesProjetosRequisicao_() {
+    return REQ_PROJETOS_CACHE.map(function (p) { return '<option value="' + p.id + '">' + escaparHtml(p.titulo) + '</option>'; }).join('');
+  }
+
+  function opcoesClientesRequisicao_() {
+    return REQ_CLIENTES_CACHE.map(function (c) { return '<option value="' + c.id + '">' + escaparHtml(c.nomeEmpresa) + '</option>'; }).join('');
+  }
+
+  // Alterna entre "Projeto", "Visita Técnica" e (só no Reembolso) "Administrativo" no
+  // formulário — cada tipo aponta pra um destino diferente (obra em andamento, cliente
+  // cadastrado, ou nenhum dos dois), então só o seletor do tipo escolhido fica visível (e é o
+  // único exigido) por vez.
+  function alternarTipoDestinoRequisicao_(prefixo) {
+    var tipo = document.getElementById(prefixo + '-tipo').value;
+    document.getElementById(prefixo + '-projeto-wrap').style.display = tipo === 'Projeto' ? '' : 'none';
+    document.getElementById(prefixo + '-cliente-wrap').style.display = tipo === 'VisitaTecnica' ? '' : 'none';
+  }
+
+  function opcoesFormasPagamentoRequisicao_() {
+    return REQ_FORMAS_PAGAMENTO_CACHE.map(function (f) { return '<option value="' + f + '">' + f + '</option>'; }).join('');
+  }
+
+  function chipsTiposDespesaReembolso_() {
+    return REQ_TIPOS_DESPESA_CACHE.map(function (t) {
+      return '<button type="button" class="chip' + (t.valor === 'Outro' ? ' ativo' : '') + '" data-valor="' + t.valor + '" onclick="selecionarChipReembolso_(\'tipodespesa\',\'' + t.valor + '\')">' + escaparHtml(t.rotulo) + '</button>';
+    }).join('');
+  }
+
+  // Chips de 1 toque no Reembolso (Onde foi o gasto / Tipo de despesa) — guardam o valor
+  // escolhido num input escondido (mesmo id que um <select> teria) pra não precisar mudar
+  // salvarReembolso_/criarReembolso. "tipo" também alterna qual seletor (Obra ou Cliente)
+  // aparece embaixo.
+  function selecionarChipReembolso_(grupo, valor) {
+    document.getElementById('reqr-' + grupo).value = valor;
+    var container = document.getElementById('reqr-chips-' + grupo);
+    Array.prototype.forEach.call(container.querySelectorAll('.chip'), function (b) {
+      b.classList.toggle('ativo', b.dataset.valor === valor);
+    });
+    if (grupo === 'tipo') {
+      document.getElementById('reqr-projeto-wrap').style.display = valor === 'Projeto' ? '' : 'none';
+      document.getElementById('reqr-cliente-wrap').style.display = valor === 'VisitaTecnica' ? '' : 'none';
+    }
+  }
+
+  // ---------- Requisição de Compra ----------
+
+  function carregarRequisicoesCompra_() {
+    google.script.run
+      .withSuccessHandler(desenharRequisicoesCompra_)
+      .withFailureHandler(mostrarErroGeral)
+      .listarRequisicoesCompra(ESTADO.token);
+  }
+
+  function desenharRequisicoesCompra_(lista) {
+    var podeCriar = ESTADO.usuario.permissoes.requisicoes.criar;
+    var podeGerenciar = podeGerenciarRequisicoesCliente_();
+
+    var html = '';
+    if (podeCriar) {
+      html += '<div class="cartao"><h3 style="margin-top:0;">Nova Requisição de Compra</h3>' +
+        '<div style="display:flex; gap:12px; flex-wrap:wrap;">' +
+        '<div style="flex:1;"><label>Tipo</label><select id="reqc-tipo" onchange="alternarTipoDestinoRequisicao_(\'reqc\')">' +
+        '<option value="Projeto">Projeto</option><option value="VisitaTecnica">Visita Técnica</option></select></div>' +
+        '<div style="flex:1;"><label>Data</label><input type="date" id="reqc-data" value="' + new Date().toISOString().slice(0, 10) + '"></div>' +
+        '</div>' +
+        '<div style="display:flex; gap:12px; flex-wrap:wrap;">' +
+        '<div id="reqc-projeto-wrap" style="flex:1;"><label>Projeto</label><select id="reqc-projeto"><option value="">Selecione...</option>' +
+        opcoesProjetosRequisicao_() + '</select></div>' +
+        '<div id="reqc-cliente-wrap" style="flex:1; display:none;"><label>Cliente</label><select id="reqc-cliente"><option value="">Selecione...</option>' +
+        opcoesClientesRequisicao_() + '</select></div>' +
+        '</div>' +
+        '<label>Item do catálogo (opcional)</label><select id="reqc-item" onchange="preencherDescricaoItemCompra_()"><option value="">— avulso —</option>' +
+        REQ_ITENS_CACHE.map(function (it) { return '<option value="' + it.id + '" data-nome="' + escaparHtml(it.nome) + '">' + escaparHtml(it.nome) + '</option>'; }).join('') +
+        '</select>' +
+        '<label>Descrição do que precisa ser comprado</label><textarea id="reqc-descricao" rows="2"></textarea>' +
+        '<div style="display:flex; gap:12px; flex-wrap:wrap;">' +
+        '<div style="flex:1;"><label>Quantidade</label><input type="number" id="reqc-quantidade" min="0" step="0.01"></div>' +
+        '<div style="flex:1;"><label>Unidade</label><input type="text" id="reqc-unidade" value="un"></div>' +
+        '<div style="flex:1;"><label>Valor Estimado (R$)</label><input type="number" id="reqc-valor" min="0" step="0.01"></div>' +
+        '</div>' +
+        '<label>Responsável pela compra</label><select id="reqc-responsavel">' + opcoesUsuariosRequisicao_() + '</select>' +
+        '<label>Observação (opcional)</label><textarea id="reqc-observacao" rows="2"></textarea>' +
+        '<div id="reqc-erro" class="mensagem-erro"></div>' +
+        '<button class="botao-primario" style="width:auto;" onclick="salvarRequisicaoCompra_()">Solicitar Compra</button>' +
+        '</div>';
+    }
+
+    html += '<div class="cartao"><h3 style="margin-top:0;">Requisições de Compra</h3>';
+    if (lista.length === 0) html += '<p style="color:var(--texto-suave);">Nenhuma requisição registrada.</p>';
+
+    lista.forEach(function (r) {
+      var rotuloDestino = r.tipoDestino === 'VisitaTecnica' ? ('Visita Técnica — ' + escaparHtml(r.nomeCliente)) : escaparHtml(r.nomeProjeto);
+      html += '<div style="border-top:1px solid var(--borda, #e4e7ec); padding:14px 0;">' +
+        '<div style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:6px;">' +
+        '<strong>Nº ' + r.numero + ' — ' + rotuloDestino + '</strong>' +
+        '<span class="selo ' + classeSeloStatusRequisicao_(r.status) + '">' + r.status + '</span>' +
+        '</div>' +
+        '<p style="margin:6px 0 0;">' + escaparHtml(r.descricao) + '</p>' +
+        '<p style="margin:4px 0 0; font-size:13px; color:var(--texto-suave);">' +
+        formatarDataBrCliente_(r.data) + ' &nbsp;|&nbsp; Qtde: ' + r.quantidade + ' ' + escaparHtml(r.unidade) +
+        ' &nbsp;|&nbsp; Valor estimado: ' + formatarMoeda(r.valorEstimado) +
+        ' &nbsp;|&nbsp; Responsável: ' + escaparHtml(r.nomeResponsavel) +
+        ' &nbsp;|&nbsp; Solicitado por: ' + escaparHtml(r.nomeSolicitante) + '</p>' +
+        (r.observacoes ? '<p style="margin:4px 0 0; font-size:13px; color:var(--texto-suave);">Obs: ' + escaparHtml(r.observacoes) + '</p>' : '') +
+        (r.status !== 'Pendente' ? '<p style="margin:4px 0 0; font-size:13px; color:var(--texto-suave);">Ciente por ' + escaparHtml(r.nomeCienciaPor) + ' em ' + formatarDataBrCliente_(r.cienciaEm) + '</p>' : '') +
+        (r.status === 'Pago' ? '<p style="margin:4px 0 0; font-size:13px; color:var(--texto-suave);">Pago por ' + escaparHtml(r.nomePagoPor) + ' em ' + formatarDataBrCliente_(r.pagoEm) + ' via ' + escaparHtml(r.formaPagamento) + '</p>' : '');
+
+      if (podeGerenciar && r.status === 'Pendente') {
+        html += '<div style="margin-top:8px;"><button class="botao-primario" style="width:auto;" onclick="marcarRequisicaoCompraCiente_(\'' + r.id + '\')">Marcar Ciente</button></div>';
+      }
+      if (podeGerenciar && r.status === 'Ciente') {
+        html += '<div style="margin-top:8px;"><button class="botao-secundario" onclick="abrirFormularioPagamentoCompra_(\'' + r.id + '\')">Marcar Pago</button></div>' +
+          '<div id="pagamento-compra-' + r.id + '"></div>';
+      }
+      html += '</div>';
+    });
+    html += '</div>';
+    document.getElementById('req-subconteudo').innerHTML = html;
+  }
+
+  function preencherDescricaoItemCompra_() {
+    var select = document.getElementById('reqc-item');
+    var opt = select.options[select.selectedIndex];
+    if (opt && opt.value) document.getElementById('reqc-descricao').value = opt.dataset.nome;
+  }
+
+  function salvarRequisicaoCompra_() {
+    var erroBox = document.getElementById('reqc-erro');
+    erroBox.style.display = 'none';
+    var tipoDestino = document.getElementById('reqc-tipo').value;
+    var dados = {
+      tipoDestino: tipoDestino,
+      projetoId: document.getElementById('reqc-projeto').value,
+      clienteId: document.getElementById('reqc-cliente').value,
+      itemId: document.getElementById('reqc-item').value,
+      descricao: document.getElementById('reqc-descricao').value.trim(),
+      quantidade: document.getElementById('reqc-quantidade').value,
+      unidade: document.getElementById('reqc-unidade').value.trim(),
+      valorEstimado: document.getElementById('reqc-valor').value,
+      data: document.getElementById('reqc-data').value,
+      responsavelId: document.getElementById('reqc-responsavel').value,
+      observacoes: document.getElementById('reqc-observacao').value.trim()
+    };
+    google.script.run
+      .withSuccessHandler(function () { mostrarAviso('Requisição registrada.', 'sucesso'); carregarRequisicoesCompra_(); })
+      .withFailureHandler(function (erro) {
+        erroBox.textContent = erro.message || 'Erro ao registrar requisição.';
+        erroBox.style.display = 'block';
+      })
+      .criarRequisicaoCompra(ESTADO.token, dados);
+  }
+
+  function marcarRequisicaoCompraCiente_(id) {
+    google.script.run
+      .withSuccessHandler(function () { mostrarAviso('Requisição marcada como ciente.', 'sucesso'); carregarRequisicoesCompra_(); })
+      .withFailureHandler(mostrarErroGeral)
+      .marcarRequisicaoCompraCiente(ESTADO.token, id);
+  }
+
+  function abrirFormularioPagamentoCompra_(id) {
+    var container = document.getElementById('pagamento-compra-' + id);
+    if (container.innerHTML) { container.innerHTML = ''; return; }
+    container.innerHTML = '<div class="cartao" style="background:#f4f6f8; margin-top:8px;">' +
+      '<div style="display:flex; gap:12px; flex-wrap:wrap;">' +
+      '<div style="flex:1;"><label>Forma de Pagamento</label><select id="pagcompra-forma-' + id + '">' + opcoesFormasPagamentoRequisicao_() + '</select></div>' +
+      '<div style="flex:1;"><label>Número de Parcelas</label><input type="number" id="pagcompra-parcelas-' + id + '" min="1" step="1" value="1"></div>' +
+      '</div>' +
+      '<p style="color:var(--texto-suave); font-size:12px; margin:-6px 0 8px;">Mais de 1 parcela gera uma conta a pagar por mês no Financeiro (em aberto), em vez de uma baixa única.</p>' +
+      '<div id="pagcompra-erro-' + id + '" class="mensagem-erro"></div>' +
+      '<button class="botao-primario" style="width:auto;" onclick="salvarPagamentoCompra_(\'' + id + '\')">Confirmar Pagamento</button>' +
+      '</div>';
+  }
+
+  function salvarPagamentoCompra_(id) {
+    var erroBox = document.getElementById('pagcompra-erro-' + id);
+    erroBox.style.display = 'none';
+    var numeroParcelas = Number(document.getElementById('pagcompra-parcelas-' + id).value) || 1;
+    var dados = {
+      formaPagamento: document.getElementById('pagcompra-forma-' + id).value,
+      numeroParcelas: numeroParcelas
+    };
+    var mensagemSucesso = numeroParcelas > 1
+      ? numeroParcelas + ' parcelas criadas no Financeiro (em aberto).'
+      : 'Pagamento registrado. Lançamento criado no Financeiro.';
+    google.script.run
+      .withSuccessHandler(function () { mostrarAviso(mensagemSucesso, 'sucesso'); carregarRequisicoesCompra_(); })
+      .withFailureHandler(function (erro) {
+        erroBox.textContent = erro.message || 'Erro ao registrar pagamento.';
+        erroBox.style.display = 'block';
+      })
+      .marcarRequisicaoCompraPaga(ESTADO.token, id, dados);
+  }
+
+  // ---------- Solicitação de Reembolso ----------
+
+  function carregarReembolsos_() {
+    google.script.run
+      .withSuccessHandler(desenharReembolsos_)
+      .withFailureHandler(mostrarErroGeral)
+      .listarReembolsos(ESTADO.token);
+  }
+
+  function desenharReembolsos_(lista) {
+    var podeCriar = ESTADO.usuario.permissoes.requisicoes.criar;
+    var podeGerenciar = podeGerenciarRequisicoesCliente_();
+
+    var html = '';
+    if (podeCriar) {
+      html += '<div class="cartao"><h3 style="margin-top:0;">Nova Solicitação de Reembolso</h3>' +
+        '<label>Onde foi o gasto?</label>' +
+        '<div class="chips" id="reqr-chips-tipo">' +
+        '<button type="button" class="chip ativo" data-valor="Projeto" onclick="selecionarChipReembolso_(\'tipo\',\'Projeto\')">Obra</button>' +
+        '<button type="button" class="chip" data-valor="VisitaTecnica" onclick="selecionarChipReembolso_(\'tipo\',\'VisitaTecnica\')">Visita Técnica</button>' +
+        '<button type="button" class="chip" data-valor="Administrativo" onclick="selecionarChipReembolso_(\'tipo\',\'Administrativo\')">Administrativo</button>' +
+        '</div>' +
+        '<input type="hidden" id="reqr-tipo" value="Projeto">' +
+        '<div id="reqr-projeto-wrap"><label>Obra</label><select id="reqr-projeto"><option value="">Selecione...</option>' +
+        opcoesProjetosRequisicao_() + '</select></div>' +
+        '<div id="reqr-cliente-wrap" style="display:none;"><label>Cliente</label><select id="reqr-cliente"><option value="">Selecione...</option>' +
+        opcoesClientesRequisicao_() + '</select></div>' +
+        '<label>Tipo de despesa</label>' +
+        '<div class="chips" id="reqr-chips-tipodespesa">' + chipsTiposDespesaReembolso_() + '</div>' +
+        '<input type="hidden" id="reqr-tipodespesa" value="Outro">' +
+        '<div style="display:flex; gap:12px; flex-wrap:wrap;">' +
+        '<div style="flex:1;"><label>Valor (R$)</label><input type="number" id="reqr-valor" class="campo-valor-destaque" min="0" step="0.01" placeholder="0,00"></div>' +
+        '<div style="flex:1;"><label>Data</label><input type="date" id="reqr-data" value="' + new Date().toISOString().slice(0, 10) + '"></div>' +
+        '</div>' +
+        '<label>Forma de Pagamento</label><select id="reqr-forma">' + opcoesFormasPagamentoRequisicao_() + '</select>' +
+        '<details class="mais-detalhes">' +
+        '<summary>Mais detalhes (opcional)</summary>' +
+        '<label>Descrição</label><textarea id="reqr-descricao" rows="2" placeholder="Deixe em branco para usar o tipo de despesa como descrição"></textarea>' +
+        '<label>Responsável (quem será reembolsado)</label><select id="reqr-responsavel">' + opcoesUsuariosRequisicao_() + '</select>' +
+        '<label>Observação</label><textarea id="reqr-observacao" rows="2"></textarea>' +
+        '</details>' +
+        '<div id="reqr-erro" class="mensagem-erro"></div>' +
+        '<button class="botao-primario" onclick="salvarReembolso_()">Solicitar Reembolso</button>' +
+        '</div>';
+    }
+
+    html += '<div class="cartao"><h3 style="margin-top:0;">Solicitações de Reembolso</h3>';
+    if (lista.length === 0) html += '<p style="color:var(--texto-suave);">Nenhuma solicitação registrada.</p>';
+
+    lista.forEach(function (r) {
+      var rotuloDestino = r.tipoDestino === 'VisitaTecnica' ? ('Visita Técnica — ' + escaparHtml(r.nomeCliente))
+        : (r.tipoDestino === 'Administrativo' ? 'Administrativo' : escaparHtml(r.nomeProjeto));
+      html += '<div style="border-top:1px solid var(--borda, #e4e7ec); padding:14px 0;">' +
+        '<div style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:6px;">' +
+        '<strong>Nº ' + r.numero + ' — ' + rotuloDestino + '</strong>' +
+        '<span><span class="selo">' + escaparHtml(r.rotuloTipoDespesa) + '</span> <span class="selo ' + classeSeloStatusRequisicao_(r.status) + '">' + r.status + '</span></span>' +
+        '</div>' +
+        '<p style="margin:6px 0 0;">' + escaparHtml(r.descricao) + '</p>' +
+        '<p style="margin:4px 0 0; font-size:13px; color:var(--texto-suave);">' +
+        formatarDataBrCliente_(r.data) + ' &nbsp;|&nbsp; Valor: ' + formatarMoeda(r.valor) +
+        ' &nbsp;|&nbsp; Forma de pagamento: ' + escaparHtml(r.formaPagamento) +
+        ' &nbsp;|&nbsp; Responsável: ' + escaparHtml(r.nomeResponsavel) +
+        ' &nbsp;|&nbsp; Solicitado por: ' + escaparHtml(r.nomeSolicitante) + '</p>' +
+        (r.observacoes ? '<p style="margin:4px 0 0; font-size:13px; color:var(--texto-suave);">Obs: ' + escaparHtml(r.observacoes) + '</p>' : '') +
+        (r.status === 'Pago' ? '<p style="margin:4px 0 0; font-size:13px; color:var(--texto-suave);">Pago por ' + escaparHtml(r.nomePagoPor) + ' em ' + formatarDataBrCliente_(r.pagoEm) + '</p>' : '');
+
+      if (podeGerenciar && r.status === 'Aberto') {
+        html += '<div style="margin-top:8px;"><button class="botao-primario" style="width:auto;" onclick="marcarReembolsoPago_(\'' + r.id + '\')">Marcar Pago</button></div>';
+      }
+      html += '</div>';
+    });
+    html += '</div>';
+    document.getElementById('req-subconteudo').innerHTML = html;
+  }
+
+  function salvarReembolso_() {
+    var erroBox = document.getElementById('reqr-erro');
+    erroBox.style.display = 'none';
+    var dados = {
+      tipoDestino: document.getElementById('reqr-tipo').value,
+      projetoId: document.getElementById('reqr-projeto').value,
+      clienteId: document.getElementById('reqr-cliente').value,
+      descricao: document.getElementById('reqr-descricao').value.trim(),
+      tipoDespesa: document.getElementById('reqr-tipodespesa').value,
+      valor: document.getElementById('reqr-valor').value,
+      data: document.getElementById('reqr-data').value,
+      formaPagamento: document.getElementById('reqr-forma').value,
+      responsavelId: document.getElementById('reqr-responsavel').value,
+      observacoes: document.getElementById('reqr-observacao').value.trim()
+    };
+    google.script.run
+      .withSuccessHandler(function () { mostrarAviso('Solicitação de reembolso registrada.', 'sucesso'); carregarReembolsos_(); })
+      .withFailureHandler(function (erro) {
+        erroBox.textContent = erro.message || 'Erro ao registrar solicitação.';
+        erroBox.style.display = 'block';
+      })
+      .criarReembolso(ESTADO.token, dados);
+  }
+
+  function marcarReembolsoPago_(id) {
+    google.script.run
+      .withSuccessHandler(function () { mostrarAviso('Pagamento registrado — baixa dada no Financeiro.', 'sucesso'); carregarReembolsos_(); })
+      .withFailureHandler(mostrarErroGeral)
+      .marcarReembolsoPago(ESTADO.token, id);
+  }
+</script>
