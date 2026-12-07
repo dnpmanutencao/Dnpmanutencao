@@ -1,0 +1,965 @@
+<script>
+  var RH_ABA_ATIVA = 'funcionarios';
+  var RH_TIPOS_DOCUMENTO_CACHE = null;
+  var RH_FUNCOES_CACHE = [];
+  var RH_SOCIOS_CACHE = [];
+  var RH_ARQUIVO_PENDENTE = null;
+  var RH_TOTAL_ENCARGOS_CACHE = 0;
+  var RH_ENCARGO_SEQ = 0;
+
+  function renderizarModuloRH(conteudo) {
+    conteudo.innerHTML =
+      '<h2>RH</h2>' +
+      '<div class="sub-tabs" id="rh-subtabs">' +
+      '<button class="sub-tab ativo" data-tab="funcionarios" onclick="mudarAbaRH_(\'funcionarios\')">Funcionários</button>' +
+      '<button class="sub-tab" data-tab="funcoes" onclick="mudarAbaRH_(\'funcoes\')">Funções</button>' +
+      '<button class="sub-tab" data-tab="encargos" onclick="mudarAbaRH_(\'encargos\')">Encargos Trabalhistas</button>' +
+      '<button class="sub-tab" data-tab="horasextras" onclick="mudarAbaRH_(\'horasextras\')">Horas Extras e Noturno</button>' +
+      '<button class="sub-tab" data-tab="vencimentos" onclick="mudarAbaRH_(\'vencimentos\')">Documentos a Vencer</button>' +
+      '<button class="sub-tab" data-tab="folha" onclick="mudarAbaRH_(\'folha\')">Folha de Pagamento</button>' +
+      '</div>' +
+      '<div id="rh-subconteudo">Carregando...</div>';
+    mudarAbaRH_('funcionarios');
+  }
+
+  function mudarAbaRH_(aba) {
+    RH_ABA_ATIVA = aba;
+    Array.prototype.forEach.call(document.querySelectorAll('#rh-subtabs .sub-tab'), function (b) {
+      b.classList.toggle('ativo', b.dataset.tab === aba);
+    });
+    document.getElementById('rh-subconteudo').innerHTML = 'Carregando...';
+    if (aba === 'funcionarios') carregarFuncionarios_();
+    else if (aba === 'funcoes') carregarFuncoes_();
+    else if (aba === 'encargos') carregarEncargos_();
+    else if (aba === 'horasextras') carregarConfigHorasExtras_();
+    else if (aba === 'vencimentos') carregarRelatorioVencimentos_();
+    else if (aba === 'folha') folhaRenderizar_(document.getElementById('rh-subconteudo'));
+  }
+
+  function formatarDataBrCliente_(iso) {
+    if (!iso) return '-';
+    var p = iso.split('-');
+    return p.length === 3 ? (p[2] + '/' + p[1] + '/' + p[0]) : iso;
+  }
+
+  function ehVinculoSimplificadoCliente_(tipoVinculo) {
+    return tipoVinculo === 'Terceirizado' || tipoVinculo === 'PessoaConfianca';
+  }
+
+  function rotuloVinculoCliente_(tipoVinculo) {
+    if (tipoVinculo === 'Terceirizado') return 'Terceirizado';
+    if (tipoVinculo === 'PessoaConfianca') return 'Pessoa de Confiança';
+    return 'Próprio';
+  }
+
+  function seloVinculoCliente_(tipoVinculo) {
+    if (tipoVinculo === 'Terceirizado') return '<span class="selo selo-alerta">Terceirizado</span>';
+    if (tipoVinculo === 'PessoaConfianca') return '<span class="selo selo-ativo">Pessoa de Confiança</span>';
+    return '<span class="selo selo-prospecto">Próprio</span>';
+  }
+
+  // ---------- Funcionários ----------
+
+  function carregarFuncionarios_() {
+    google.script.run
+      .withSuccessHandler(desenharListaFuncionarios_)
+      .withFailureHandler(mostrarErroGeral)
+      .listarFuncionarios(ESTADO.token);
+  }
+
+  function desenharListaFuncionarios_(funcionarios) {
+    var podeCriar = ESTADO.usuario.permissoes.rh.criar;
+    var html = '';
+    if (podeCriar) {
+      html += '<div class="barra-acoes"><button class="botao-primario" style="width:auto;" onclick="abrirNovoFuncionario_()">+ Novo Funcionário</button></div>';
+    }
+    html += '<div class="cartao"><div style="overflow-x:auto;"><table><thead><tr><th>Nome</th><th>Vínculo</th><th>Função</th><th>Admissão</th><th>Status</th><th>Documentos</th><th></th></tr></thead><tbody>';
+    funcionarios.forEach(function (f) {
+      html += '<tr>' +
+        '<td>' + escaparHtml(f.nome) + '</td>' +
+        '<td>' + seloVinculoCliente_(f.tipoVinculo) + '</td>' +
+        '<td>' + escaparHtml(f.nomeFuncao) + (f.nomeSocio ? ' <span style="color:var(--texto-suave); font-size:12px;">(sócio: ' + escaparHtml(f.nomeSocio) + ')</span>' : '') + '</td>' +
+        '<td>' + formatarDataBrCliente_(f.dataAdmissao) + '</td>' +
+        '<td><span class="selo ' + (f.ativo ? 'selo-ativo' : 'selo-inativo') + '">' + (f.ativo ? 'Ativo' : 'Inativo') + '</span></td>' +
+        '<td>' + (f.documentosAlerta > 0 ? '<span class="selo selo-inativo">' + f.documentosAlerta + ' a vencer</span>' : '—') + '</td>' +
+        '<td><button class="botao-secundario" onclick="abrirDetalheFuncionario_(\'' + f.id + '\')">Abrir</button></td>' +
+        '</tr>';
+    });
+    if (funcionarios.length === 0) html += '<tr><td colspan="7">Nenhum funcionário cadastrado.</td></tr>';
+    html += '</tbody></table></div></div><div id="funcionario-detalhe" style="margin-top:16px;"></div>';
+    document.getElementById('rh-subconteudo').innerHTML = html;
+  }
+
+  function abrirNovoFuncionario_() {
+    var funcoesCarregadas = null, sociosCarregados = null, pendentes = 2;
+    function pronto() { if (--pendentes === 0) desenharFormularioFuncionario_(null, funcoesCarregadas, sociosCarregados); }
+    google.script.run.withSuccessHandler(function (r) { funcoesCarregadas = r; pronto(); }).withFailureHandler(mostrarErroGeral).listarFuncoes(ESTADO.token);
+    google.script.run.withSuccessHandler(function (r) { sociosCarregados = r; pronto(); }).withFailureHandler(mostrarErroGeral).listarSociosAtivos(ESTADO.token);
+  }
+
+  function desenharFormularioFuncionario_(funcionario, funcoes, socios) {
+    if (socios) RH_SOCIOS_CACHE = socios;
+    var editando = !!funcionario;
+    var simplificado = editando && ehVinculoSimplificadoCliente_(funcionario.tipoVinculo);
+    var tipoAtual = editando ? funcionario.tipoVinculo : 'Proprio';
+    var html = '<div class="cartao"><h3 style="margin-top:0;">' + (editando ? 'Editar Funcionário' : 'Novo Funcionário') + '</h3>' +
+      '<label>Nome</label><input type="text" id="func-nome" value="' + (editando ? escaparHtml(funcionario.nome) : '') + '">' +
+      '<div style="display:flex; gap:12px; flex-wrap:wrap;">' +
+      '<div style="flex:1;"><label>CPF</label><input type="text" id="func-cpf" value="' + (editando ? escaparHtml(funcionario.cpf) : '') + '"></div>' +
+      '<div style="flex:1;"><label>Data de Admissão</label><input type="date" id="func-admissao" value="' + (editando ? funcionario.dataAdmissao : '') + '"></div>' +
+      '</div>' +
+      '<label>Tipo de Vínculo</label><select id="func-vinculo" onchange="alternarVinculoFuncionario_()">' +
+      '<option value="Proprio"' + (tipoAtual === 'Proprio' ? ' selected' : '') + '>Próprio (CLT)</option>' +
+      '<option value="Terceirizado"' + (tipoAtual === 'Terceirizado' ? ' selected' : '') + '>Terceirizado</option>' +
+      '<option value="PessoaConfianca"' + (tipoAtual === 'PessoaConfianca' ? ' selected' : '') + '>Pessoa de Confiança</option>' +
+      '</select>' +
+      '<div id="func-bloco-proprio">' +
+      '<label>Função</label><select id="func-funcao">' +
+      funcoes.map(function (fc) {
+        return '<option value="' + fc.id + '"' + (editando && funcionario.funcaoId === fc.id ? ' selected' : '') + '>' + escaparHtml(fc.nome) + ' (' + formatarMoeda(fc.custo.custoHoraTotal) + '/h)</option>';
+      }).join('') +
+      '</select>' +
+      '<label>Salário Individual (R$/hora)</label><input type="number" id="func-salario-override" min="0" step="0.01" value="' + (editando && funcionario.salarioHoraOverride > 0 ? funcionario.salarioHoraOverride : '') + '" placeholder="Deixe em branco para usar o padrão da função">' +
+      '<p style="color:var(--texto-suave); font-size:12px; margin:-6px 0 8px;">Opcional. Preencha só se este funcionário ganha um salário/hora diferente do padrão da função — os demais custos (encargos, ferramentas, ASO, EPI, uniforme, benefícios) continuam vindo da função normalmente.</p>' +
+      '</div>' +
+      '<div id="func-bloco-terceirizado">' +
+      '<label>Função / Serviço *</label><input type="text" id="func-funcao-descricao" placeholder="Ex: Soldador terceirizado - Empresa XYZ, ou Sócio cobrindo função de mecânico" value="' + (simplificado ? escaparHtml(funcionario.funcaoDescricao) : '') + '">' +
+      '<div style="display:flex; gap:12px; flex-wrap:wrap;">' +
+      '<div style="flex:1;"><label>Valor de Pagamento (R$/hora)</label><input type="number" id="func-valor-pagamento" min="0" step="0.01" value="' + (simplificado ? funcionario.valorPagamentoHora : 0) + '"></div>' +
+      '<div style="flex:1;"><label>Ferramentas (custo anual R$)</label><input type="number" id="func-ferramentas-terc" min="0" step="0.01" value="' + (simplificado ? funcionario.ferramentasAnual : 0) + '"></div>' +
+      '<div style="flex:1;"><label>EPI (custo anual R$)</label><input type="number" id="func-epi-terc" min="0" step="0.01" value="' + (simplificado ? funcionario.epiAnual : 0) + '"></div>' +
+      '</div>' +
+      '<div style="display:flex; gap:12px; flex-wrap:wrap;">' +
+      '<div style="flex:1;"><label>Benefício (custo mensal R$)</label><input type="number" id="func-beneficio-terc" min="0" step="0.01" value="' + (simplificado ? funcionario.beneficioMensal : 0) + '"></div>' +
+      '<div style="flex:1;"><label>Refeição (custo diário R$)</label><input type="number" id="func-refeicao-terc" min="0" step="0.01" value="' + (simplificado ? funcionario.refeicaoDiaria : 0) + '"></div>' +
+      '</div>' +
+      '<p style="color:var(--texto-suave); font-size:12px; margin:-6px 0 8px;">Terceirizado e Pessoa de Confiança não têm encargos trabalhistas, ASO ou uniforme — só o valor pago por hora, ferramentas, EPI, benefício mensal e refeição (rateada por dia útil). Só Função/Serviço é obrigatório; os demais campos podem ficar em 0, inclusive o Valor de Pagamento (ex: quando quem exerce a função não recebe por hora).</p>' +
+      '<div id="func-bloco-socio" style="display:none;">' +
+      '<label>Qual sócio é?</label><select id="func-socio"><option value="">— nenhum (não é um sócio) —</option>' +
+      RH_SOCIOS_CACHE.map(function (s) { return '<option value="' + s.id + '"' + (editando && funcionario.socioId === s.id ? ' selected' : '') + '>' + escaparHtml(s.nome) + '</option>'; }).join('') +
+      '</select>' +
+      '<p style="color:var(--texto-suave); font-size:12px; margin:-6px 0 8px;">Vincular ao cadastro de Sócios faz a hora dele entrar no custo real da obra (aba Previsto x Executado, no Financeiro), mesmo quando ele não recebe pagamento formal por isso.</p>' +
+      '</div>' +
+      '</div>' +
+      '<div id="func-erro" class="mensagem-erro"></div>' +
+      '<button class="botao-primario" style="width:auto;" onclick="salvarFuncionario_(' + (editando ? '\'' + funcionario.id + '\'' : 'null') + ')">Salvar</button> ' +
+      '<button class="botao-secundario" onclick="document.getElementById(\'funcionario-detalhe\').innerHTML=\'\'">Cancelar</button>' +
+      '</div>';
+    document.getElementById('funcionario-detalhe').innerHTML = html;
+    alternarVinculoFuncionario_();
+  }
+
+  function alternarVinculoFuncionario_() {
+    var tipoVinculo = document.getElementById('func-vinculo').value;
+    var simplificado = ehVinculoSimplificadoCliente_(tipoVinculo);
+    document.getElementById('func-bloco-proprio').style.display = simplificado ? 'none' : '';
+    document.getElementById('func-bloco-terceirizado').style.display = simplificado ? '' : 'none';
+    document.getElementById('func-bloco-socio').style.display = tipoVinculo === 'PessoaConfianca' ? '' : 'none';
+  }
+
+  function salvarFuncionario_(funcionarioId) {
+    var tipoVinculo = document.getElementById('func-vinculo').value;
+    var dados = {
+      nome: document.getElementById('func-nome').value.trim(),
+      cpf: document.getElementById('func-cpf').value.trim(),
+      dataAdmissao: document.getElementById('func-admissao').value,
+      tipoVinculo: tipoVinculo
+    };
+    if (ehVinculoSimplificadoCliente_(tipoVinculo)) {
+      dados.funcaoDescricao = document.getElementById('func-funcao-descricao').value.trim();
+      dados.valorPagamentoHora = document.getElementById('func-valor-pagamento').value;
+      dados.ferramentasAnual = document.getElementById('func-ferramentas-terc').value;
+      dados.epiAnual = document.getElementById('func-epi-terc').value;
+      dados.beneficioMensal = document.getElementById('func-beneficio-terc').value;
+      dados.refeicaoDiaria = document.getElementById('func-refeicao-terc').value;
+      if (tipoVinculo === 'PessoaConfianca') dados.socioId = document.getElementById('func-socio').value;
+    } else {
+      dados.funcaoId = document.getElementById('func-funcao').value;
+      dados.salarioHoraOverride = document.getElementById('func-salario-override').value;
+    }
+    var erroBox = document.getElementById('func-erro');
+    erroBox.style.display = 'none';
+
+    var chamada = funcionarioId
+      ? google.script.run.withSuccessHandler(function () { mostrarAviso('Funcionário salvo.', 'sucesso'); abrirDetalheFuncionario_(funcionarioId); carregarFuncionarios_(); })
+      : google.script.run.withSuccessHandler(function () { mostrarAviso('Funcionário cadastrado.', 'sucesso'); carregarFuncionarios_(); });
+
+    chamada.withFailureHandler(function (erro) {
+      erroBox.textContent = erro.message || 'Erro ao salvar.';
+      erroBox.style.display = 'block';
+      erroBox.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
+
+    if (funcionarioId) chamada.editarFuncionario(ESTADO.token, funcionarioId, dados);
+    else chamada.criarFuncionario(ESTADO.token, dados);
+  }
+
+  function abrirDetalheFuncionario_(funcionarioId) {
+    document.getElementById('funcionario-detalhe').innerHTML = 'Carregando...';
+    // uma única chamada ao servidor (antes eram 3 em paralelo)
+    google.script.run.withSuccessHandler(function (r) {
+      RH_TIPOS_DOCUMENTO_CACHE = r.tiposDocumento;
+      desenharDetalheFuncionario_(r.funcionario, r.adiantamentos);
+    }).withFailureHandler(mostrarErroGeral).obterDetalheFuncionario(ESTADO.token, funcionarioId);
+  }
+
+
+  function desenharDetalheFuncionario_(funcionario, adiantamentos) {
+    var podeEditar = ESTADO.usuario.permissoes.rh.editar;
+    var podeCriar = ESTADO.usuario.permissoes.rh.criar;
+    var html = '<div class="cartao">' +
+      '<div style="display:flex; justify-content:space-between; align-items:center;">' +
+      '<h3 style="margin:0;">' + escaparHtml(funcionario.nome) + '</h3>' +
+      '<span class="selo ' + (funcionario.ativo ? 'selo-ativo' : 'selo-inativo') + '">' + (funcionario.ativo ? 'Ativo' : 'Inativo') + '</span>' +
+      '</div>' +
+      '<p style="color:var(--texto-suave); font-size:13px;">CPF: ' + escaparHtml(funcionario.cpf || '—') + ' &nbsp;|&nbsp; Admissão: ' + formatarDataBrCliente_(funcionario.dataAdmissao) + '</p>';
+
+    if (ehVinculoSimplificadoCliente_(funcionario.tipoVinculo)) {
+      html += '<p>' + seloVinculoCliente_(funcionario.tipoVinculo) + ' ' + escaparHtml(funcionario.funcaoDescricao) +
+        (funcionario.nomeSocio ? ' &nbsp;<span class="selo selo-ativo">Sócio: ' + escaparHtml(funcionario.nomeSocio) + '</span>' : '') + '</p>' +
+        '<p style="color:var(--texto-suave); font-size:13px;">Valor de Pagamento: ' + formatarMoeda(funcionario.valorPagamentoHora) + '/h &nbsp;|&nbsp; Ferramentas: ' + formatarMoeda(funcionario.ferramentasAnual) + '/ano &nbsp;|&nbsp; EPI: ' + formatarMoeda(funcionario.epiAnual) + '/ano &nbsp;|&nbsp; Benefício: ' + formatarMoeda(funcionario.beneficioMensal) + '/mês &nbsp;|&nbsp; Refeição: ' + formatarMoeda(funcionario.refeicaoDiaria) + '/dia &nbsp;|&nbsp; <b>Custo total: ' + formatarMoeda(funcionario.custoHoraTotal) + '/h</b></p>';
+    } else {
+      html += '<p style="color:var(--texto-suave); font-size:13px;">' +
+        (funcionario.salarioHoraOverride > 0 ? '<span class="selo selo-alerta">Salário individual</span> ' : '') +
+        '<b>Custo total: ' + formatarMoeda(funcionario.custoHoraTotal) + '/h</b>' +
+        (funcionario.salarioHoraOverride > 0 ? ' (salário/h próprio de ' + formatarMoeda(funcionario.salarioHoraOverride) + ', diferente do padrão da função)' : ' (padrão da função)') +
+        '</p>';
+    }
+
+    if (podeEditar) {
+      html += '<div style="display:flex; gap:8px; margin-bottom:12px; flex-wrap:wrap;">' +
+        (funcionario.pastaUrl ? '<a href="' + funcionario.pastaUrl + '" target="_blank"><button class="botao-secundario">Abrir pasta no Drive</button></a>' : '') +
+        '<button class="botao-secundario" onclick="editarFuncionarioClick_(\'' + funcionario.id + '\')">Editar dados</button>' +
+        '<button class="' + (funcionario.ativo ? 'botao-perigo' : 'botao-primario') + '" style="width:auto;" onclick="alternarStatusFuncionario_(\'' + funcionario.id + '\', ' + (!funcionario.ativo) + ')">' +
+        (funcionario.ativo ? 'Desativar' : 'Ativar') + '</button>' +
+        '</div>';
+    }
+
+    html += '<h3>Documentos</h3><div style="overflow-x:auto;"><table><thead><tr><th>Tipo</th><th>Validade</th><th>Enviado em</th><th>Arquivo</th>' +
+      (podeEditar ? '<th></th>' : '') + '</tr></thead><tbody>';
+
+    funcionario.documentos.forEach(function (d) {
+      var corValidade = '';
+      var rotuloValidade = formatarDataBrCliente_(d.validade);
+      if (d.validade) {
+        if (d.diasParaVencer < 0) { corValidade = 'color:var(--erro); font-weight:bold;'; rotuloValidade += ' (vencido)'; }
+        else if (d.diasParaVencer <= 30) { corValidade = 'color:var(--laranja); font-weight:bold;'; rotuloValidade += ' (' + d.diasParaVencer + ' dia(s))'; }
+      }
+      html += '<tr>' +
+        '<td>' + escaparHtml(d.tipoDocumento) + '</td>' +
+        '<td style="' + corValidade + '">' + (d.validade ? rotuloValidade : '—') + '</td>' +
+        '<td>' + (d.dataUpload || '—') + '</td>' +
+        '<td>' + (d.urlDownload ? '<a href="' + d.urlDownload + '" target="_blank"><button class="botao-secundario">Baixar</button></a>' : '—') + '</td>';
+      if (podeEditar) {
+        html += '<td><button class="botao-perigo" onclick="excluirDocumentoFuncionario_(\'' + d.id + '\', \'' + funcionario.id + '\')">Excluir</button></td>';
+      }
+      html += '</tr>';
+    });
+    if (funcionario.documentos.length === 0) html += '<tr><td colspan="5">Nenhum documento anexado.</td></tr>';
+    html += '</tbody></table></div>';
+
+    if (podeEditar) {
+      var categorias = {};
+      RH_TIPOS_DOCUMENTO_CACHE.forEach(function (t) {
+        if (!categorias[t.categoria]) categorias[t.categoria] = [];
+        categorias[t.categoria].push(t);
+      });
+      var opcoesTipo = Object.keys(categorias).map(function (cat) {
+        return '<optgroup label="' + escaparHtml(cat) + '">' +
+          categorias[cat].map(function (t) { return '<option value="' + escaparHtml(t.nome) + '">' + escaparHtml(t.nome) + '</option>'; }).join('') +
+          '</optgroup>';
+      }).join('');
+
+      html += '<h3>Anexar Documento</h3>' +
+        '<label>Tipo de documento</label><select id="doc-tipo">' + opcoesTipo + '</select>' +
+        '<div style="display:flex; gap:12px; flex-wrap:wrap;">' +
+        '<div style="flex:1;"><label>Validade (opcional)</label><input type="date" id="doc-validade"></div>' +
+        '<div style="flex:1;"><label>Arquivo</label><input type="file" id="doc-arquivo" onchange="prepararArquivoDocumento_(this)"></div>' +
+        '</div>' +
+        '<label style="display:flex; align-items:center; gap:6px; font-weight:normal; margin-top:6px;"><input type="checkbox" id="doc-assinar" checked style="width:auto;"> ' +
+        'Aplicar a assinatura do funcionário no PDF (ficha de registro e contrato de trabalho)</label>' +
+        '<div id="doc-erro" class="mensagem-erro"></div>' +
+        '<button class="botao-primario" style="width:auto;" onclick="anexarDocumento_(\'' + funcionario.id + '\')">Anexar</button>';
+    }
+
+    html += '<h3 style="margin-top:20px;">Adiantamentos Avulsos</h3>' +
+      '<p style="color:var(--texto-suave); font-size:13px; margin-top:-6px;">Adiantamento fora do percentual programado da folha. Já entra "Baixado" no Financeiro na data informada, e é descontado automaticamente do valor lançado quando a folha do mês de referência for gerada.</p>' +
+      '<div style="overflow-x:auto;"><table><thead><tr><th>Data</th><th>Valor</th><th>Mês Referência</th><th>Observação</th><th>Status</th>' +
+      (podeEditar ? '<th></th>' : '') + '</tr></thead><tbody>';
+    adiantamentos.forEach(function (a) {
+      html += '<tr>' +
+        '<td>' + formatarDataBrCliente_(a.data) + '</td>' +
+        '<td>' + formatarMoeda(a.valor) + '</td>' +
+        '<td>' + escaparHtml(a.mesReferencia) + '</td>' +
+        '<td>' + escaparHtml(a.observacao || '—') + '</td>' +
+        '<td><span class="selo ' + (a.descontado ? 'selo-ativo' : 'selo-alerta') + '">' + (a.descontado ? 'Descontado' : 'Pendente') + '</span></td>';
+      if (podeEditar) {
+        html += '<td>' + (a.descontado ? '' : '<button class="botao-perigo" onclick="excluirAdiantamentoAvulso_(\'' + a.id + '\', \'' + funcionario.id + '\')">Excluir</button>') + '</td>';
+      }
+      html += '</tr>';
+    });
+    if (adiantamentos.length === 0) html += '<tr><td colspan="' + (podeEditar ? 6 : 5) + '">Nenhum adiantamento avulso registrado.</td></tr>';
+    html += '</tbody></table></div>';
+
+    if (podeCriar) {
+      html += '<h4 style="margin-bottom:4px;">Lançar Adiantamento Avulso</h4>' +
+        '<div style="display:flex; gap:12px; flex-wrap:wrap;">' +
+        '<div style="flex:1; min-width:120px;"><label>Valor (R$)</label><input type="number" min="0.01" step="0.01" id="adto-valor"></div>' +
+        '<div style="flex:1; min-width:140px;"><label>Data</label><input type="date" id="adto-data" value="' + new Date().toISOString().slice(0, 10) + '"></div>' +
+        '<div style="flex:1; min-width:140px;"><label>Mês Referência (desconta nesta folha)</label><input type="month" id="adto-mes" value="' + mesAtualIso_() + '"></div>' +
+        '</div>' +
+        '<label>Observação (opcional)</label><input type="text" id="adto-observacao" placeholder="Ex: vale emergencial">' +
+        '<div id="adto-erro" class="mensagem-erro"></div>' +
+        '<button class="botao-primario" style="width:auto; margin-top:6px;" onclick="lancarAdiantamentoAvulso_(\'' + funcionario.id + '\')">Lançar Adiantamento</button>';
+    }
+
+    html += '<h3 style="margin-top:20px;">Contracheque</h3>' +
+      '<div style="display:flex; gap:12px; align-items:flex-end; flex-wrap:wrap;">' +
+      '<div><label>Mês de referência</label><input type="month" id="contracheque-mes-' + funcionario.id + '" value="' + mesAtualIso_() + '"></div>' +
+      '<button class="botao-secundario" onclick="gerarContracheque_(this, \'' + funcionario.id + '\')">Gerar Contracheque (PDF)</button>' +
+      '</div>';
+
+    html += '</div>';
+    document.getElementById('funcionario-detalhe').innerHTML = html;
+  }
+
+  function lancarAdiantamentoAvulso_(funcionarioId) {
+    var erroBox = document.getElementById('adto-erro');
+    erroBox.style.display = 'none';
+    var dados = {
+      funcionarioId: funcionarioId,
+      valor: document.getElementById('adto-valor').value,
+      data: document.getElementById('adto-data').value,
+      mesReferencia: document.getElementById('adto-mes').value,
+      observacao: document.getElementById('adto-observacao').value
+    };
+    google.script.run
+      .withSuccessHandler(function () {
+        mostrarAviso('Adiantamento lançado.', 'sucesso');
+        abrirDetalheFuncionario_(funcionarioId);
+      })
+      .withFailureHandler(function (erro) {
+        erroBox.textContent = erro.message || 'Erro ao lançar adiantamento.';
+        erroBox.style.display = 'block';
+      })
+      .lancarAdiantamentoAvulso(ESTADO.token, dados);
+  }
+
+  function excluirAdiantamentoAvulso_(adiantamentoId, funcionarioId) {
+    if (!confirm('Excluir este adiantamento? O lançamento correspondente no Financeiro também será removido.')) return;
+    google.script.run
+      .withSuccessHandler(function () {
+        mostrarAviso('Adiantamento excluído.', 'sucesso');
+        abrirDetalheFuncionario_(funcionarioId);
+      })
+      .withFailureHandler(mostrarErroGeral)
+      .excluirAdiantamentoAvulso(ESTADO.token, adiantamentoId);
+  }
+
+  function gerarContracheque_(botao, funcionarioId) {
+    var mesAno = document.getElementById('contracheque-mes-' + funcionarioId).value;
+    if (!mesAno) { mostrarAviso('Selecione o mês de referência.', 'erro'); return; }
+    var janela = window.open('', '_blank');
+    botao.disabled = true;
+    var textoOriginal = botao.textContent;
+    botao.textContent = 'Gerando...';
+    google.script.run
+      .withSuccessHandler(function (res) {
+        botao.disabled = false; botao.textContent = textoOriginal;
+        if (janela) janela.location = res.url; else window.open(res.url, '_blank');
+      })
+      .withFailureHandler(function (erro) {
+        botao.disabled = false; botao.textContent = textoOriginal;
+        if (janela) janela.close();
+        mostrarErroGeral(erro);
+      })
+      .exportarContrachequePdf(ESTADO.token, funcionarioId, mesAno);
+  }
+
+  function editarFuncionarioClick_(funcionarioId) {
+    var funcionarioCarregado = null, funcoesCarregadas = null, sociosCarregados = null, pendentes = 3;
+    function pronto() { if (--pendentes === 0) desenharFormularioFuncionario_(funcionarioCarregado, funcoesCarregadas, sociosCarregados); }
+    google.script.run.withSuccessHandler(function (r) { funcionarioCarregado = r; pronto(); }).withFailureHandler(mostrarErroGeral).obterFuncionario(ESTADO.token, funcionarioId);
+    google.script.run.withSuccessHandler(function (r) { funcoesCarregadas = r; pronto(); }).withFailureHandler(mostrarErroGeral).listarFuncoes(ESTADO.token);
+    google.script.run.withSuccessHandler(function (r) { sociosCarregados = r; pronto(); }).withFailureHandler(mostrarErroGeral).listarSociosAtivos(ESTADO.token);
+  }
+
+  function alternarStatusFuncionario_(funcionarioId, ativo) {
+    google.script.run
+      .withSuccessHandler(function () { mostrarAviso('Status atualizado.', 'sucesso'); abrirDetalheFuncionario_(funcionarioId); carregarFuncionarios_(); })
+      .withFailureHandler(mostrarErroGeral)
+      .alternarStatusFuncionario(ESTADO.token, funcionarioId, ativo);
+  }
+
+  function prepararArquivoDocumento_(input) {
+    var arquivo = input.files[0];
+    if (!arquivo) { RH_ARQUIVO_PENDENTE = null; return; }
+    var leitor = new FileReader();
+    leitor.onload = function () {
+      RH_ARQUIVO_PENDENTE = { nome: arquivo.name, mimeType: arquivo.type, data: leitor.result.split(',')[1] };
+    };
+    leitor.readAsDataURL(arquivo);
+  }
+
+  function anexarDocumento_(funcionarioId) {
+    var erroBox = document.getElementById('doc-erro');
+    erroBox.style.display = 'none';
+    if (!RH_ARQUIVO_PENDENTE) {
+      erroBox.textContent = 'Selecione um arquivo.';
+      erroBox.style.display = 'block';
+      return;
+    }
+    var dados = {
+      tipoDocumento: document.getElementById('doc-tipo').value,
+      validade: document.getElementById('doc-validade').value,
+      arquivo: RH_ARQUIVO_PENDENTE
+    };
+    var chk = document.getElementById('doc-assinar');
+    var ehPdf = /pdf$/i.test(RH_ARQUIVO_PENDENTE.mimeType || '') || /\.pdf$/i.test(RH_ARQUIVO_PENDENTE.nome || '');
+    var tipoAssinavel = /ficha de registro|contrato de trabalho/i.test(dados.tipoDocumento);
+    if (chk && chk.checked && ehPdf && tipoAssinavel) {
+      mostrarAviso('Aplicando a assinatura do funcionário...', 'info');
+      google.script.run
+        .withSuccessHandler(function (r) {
+          if (!r || !r.assinatura) {
+            if (!confirm('Este funcionário não tem assinatura cadastrada (EPI / Treinamentos). Anexar sem assinatura?')) return;
+            enviarDocumentoFuncionario_(funcionarioId, dados, erroBox);
+            return;
+          }
+          rhAssinarPdf_(RH_ARQUIVO_PENDENTE.data, r.assinatura, r.nome).then(function (b64) {
+            dados.arquivo = { nome: RH_ARQUIVO_PENDENTE.nome.replace(/\.pdf$/i, '') + ' - Assinado.pdf', mimeType: 'application/pdf', data: b64 };
+            enviarDocumentoFuncionario_(funcionarioId, dados, erroBox);
+          }).catch(function (e) {
+            if (!confirm('Não foi possível aplicar a assinatura: ' + (e && e.message ? e.message : e) + '\n\nAnexar sem assinatura?')) return;
+            enviarDocumentoFuncionario_(funcionarioId, dados, erroBox);
+          });
+        })
+        .withFailureHandler(function (erro) { erroBox.textContent = erro.message; erroBox.style.display = 'block'; })
+        .obterAssinaturaParaDocumentoRh(ESTADO.token, funcionarioId);
+      return;
+    }
+    enviarDocumentoFuncionario_(funcionarioId, dados, erroBox);
+  }
+
+  function enviarDocumentoFuncionario_(funcionarioId, dados, erroBox) {
+    google.script.run
+      .withSuccessHandler(function () {
+        RH_ARQUIVO_PENDENTE = null;
+        mostrarAviso('Documento anexado.', 'sucesso');
+        abrirDetalheFuncionario_(funcionarioId);
+        carregarFuncionarios_();
+      })
+      .withFailureHandler(function (erro) {
+        erroBox.textContent = erro.message || 'Erro ao anexar documento.';
+        erroBox.style.display = 'block';
+      })
+      .anexarDocumentoFuncionario(ESTADO.token, funcionarioId, dados);
+  }
+
+  function excluirDocumentoFuncionario_(documentoId, funcionarioId) {
+    if (!confirm('Excluir este documento? O arquivo será removido do Drive.')) return;
+    google.script.run
+      .withSuccessHandler(function () { mostrarAviso('Documento excluído.', 'sucesso'); abrirDetalheFuncionario_(funcionarioId); carregarFuncionarios_(); })
+      .withFailureHandler(mostrarErroGeral)
+      .excluirDocumentoFuncionario(ESTADO.token, documentoId);
+  }
+
+  // ---------- Assinatura em PDF (ficha de registro / contrato) ----------
+  var RH_LIBS_PDF_ = null;
+  function rhCarregarScript_(url) {
+    return new Promise(function (ok, falha) {
+      var s = document.createElement('script'); s.src = url; s.onload = ok;
+      s.onerror = function () { falha(new Error('Falha ao carregar ' + url)); };
+      document.head.appendChild(s);
+    });
+  }
+  function rhLibsPdf_() {
+    if (RH_LIBS_PDF_) return RH_LIBS_PDF_;
+    var base = 'https://cdnjs.cloudflare.com/ajax/libs/';
+    RH_LIBS_PDF_ = rhCarregarScript_(base + 'pdf-lib/1.17.1/pdf-lib.min.js')
+      .then(function () { return rhCarregarScript_(base + 'pdf.js/3.11.174/pdf.min.js'); })
+      .then(function () { return fetch(base + 'pdf.js/3.11.174/pdf.worker.min.js'); })
+      .then(function (r) { return r.text(); })
+      .then(function (txt) {
+        window.pdfjsLib.GlobalWorkerOptions.workerSrc = URL.createObjectURL(new Blob([txt], { type: 'text/javascript' }));
+      });
+    RH_LIBS_PDF_.catch(function () { RH_LIBS_PDF_ = null; });
+    return RH_LIBS_PDF_;
+  }
+  function rhNorm_(s) { return String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase(); }
+  function rhB64ParaBytes_(b64) {
+    var bin = atob(b64), u = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+    return u;
+  }
+  function rhBytesParaB64_(bytes) {
+    var bin = '', passo = 0x8000;
+    for (var i = 0; i < bytes.length; i += passo) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + passo));
+    return btoa(bin);
+  }
+  // Recorta a assinatura: fundo transparente, sem a linha horizontal e sem margens.
+  function rhPrepararAssinatura_(dataUrl) {
+    return new Promise(function (ok, falha) {
+      var img = new Image();
+      img.onload = function () {
+        var c = document.createElement('canvas'); c.width = img.width; c.height = img.height;
+        var g = c.getContext('2d'); g.drawImage(img, 0, 0);
+        var d = g.getImageData(0, 0, c.width, c.height), p = d.data, W = c.width, H = c.height;
+        var escuro = new Uint8Array(W * H);
+        for (var i = 0; i < W * H; i++) {
+          var m = (p[i * 4] + p[i * 4 + 1] + p[i * 4 + 2]) / 3;
+          escuro[i] = (m < 200 && p[i * 4 + 3] > 40) ? 1 : 0;
+        }
+        for (var y = 0; y < H; y++) {
+          var soma = 0; for (var x = 0; x < W; x++) soma += escuro[y * W + x];
+          if (soma > 0.6 * W) for (var yy = Math.max(0, y - 2); yy <= Math.min(H - 1, y + 2); yy++) for (var x2 = 0; x2 < W; x2++) escuro[yy * W + x2] = 0;
+        }
+        var x0 = W, y0 = H, x1 = -1, y1 = -1;
+        for (var k = 0; k < W * H; k++) {
+          if (escuro[k]) { var xx = k % W, yk = (k - xx) / W; if (xx < x0) x0 = xx; if (xx > x1) x1 = xx; if (yk < y0) y0 = yk; if (yk > y1) y1 = yk; }
+          else p[k * 4 + 3] = 0;
+        }
+        if (x1 < 0) return falha(new Error('Assinatura vazia.'));
+        g.putImageData(d, 0, 0);
+        var c2 = document.createElement('canvas'); c2.width = x1 - x0 + 1; c2.height = y1 - y0 + 1;
+        c2.getContext('2d').drawImage(c, x0, y0, c2.width, c2.height, 0, 0, c2.width, c2.height);
+        // linha de base: onde fica 90% da tinta (pernas de J, y, g descem abaixo da linha)
+        var linhasTinta = [], total = 0;
+        for (var yb = y0; yb <= y1; yb++) { var sl = 0; for (var xb = x0; xb <= x1; xb++) sl += escuro[yb * W + xb]; linhasTinta.push(sl); total += sl; }
+        var acum = 0, iBase = linhasTinta.length - 1;
+        for (var q = 0; q < linhasTinta.length; q++) { acum += linhasTinta[q]; if (acum >= 0.9 * total) { iBase = q; break; } }
+        ok({ dataUrl: c2.toDataURL('image/png'), razao: c2.width / c2.height, baseFrac: (iBase + 1) / linhasTinta.length });
+      };
+      img.onerror = function () { falha(new Error('Imagem da assinatura inválida.')); };
+      img.src = dataUrl;
+    });
+  }
+  // Procura o nome do funcionário na última página (a última ocorrência fica embaixo da linha de assinatura).
+  function rhLocalizarNome_(itens, nome) {
+    var toks = rhNorm_(nome).split(/\s+/).filter(Boolean);
+    if (toks.length < 2) toks.push('');
+    var linhas = {};
+    itens.forEach(function (it) {
+      if (!it.str || !it.str.trim()) return;
+      var y = Math.round(it.transform[5]);
+      var chave = Object.keys(linhas).filter(function (k) { return Math.abs(k - y) <= 2; })[0] || y;
+      (linhas[chave] = linhas[chave] || []).push(it);
+    });
+    var achado = null;
+    Object.keys(linhas).map(Number).sort(function (a, b) { return b - a; }).forEach(function (y) {
+      var its = linhas[y].sort(function (a, b) { return a.transform[4] - b.transform[4]; });
+      var txt = '', pos = [];
+      its.forEach(function (it) {
+        var s = rhNorm_(it.str), n = s.length || 1;
+        for (var i = 0; i < s.length; i++) {
+          if (s[i] === ' ') continue;
+          txt += s[i];
+          pos.push({ x0: it.transform[4] + it.width * i / n, x1: it.transform[4] + it.width * (i + 1) / n, y: it.transform[5], h: Math.abs(it.transform[3]) || 8 });
+        }
+      });
+      for (var n = toks.length; n >= 2; n--) {
+        var resto = toks.slice(1, n).join(''), idx = txt.lastIndexOf(resto);
+        if (idx < 0 || !resto) continue;
+        var ini = idx - toks[0].length;
+        if (ini < 0 || txt.slice(ini, ini + 3) !== toks[0].slice(0, 3)) continue;
+        var fim = idx + resto.length - 1;
+        achado = { x0: pos[ini].x0, x1: pos[fim].x1, y: pos[ini].y, h: pos[ini].h, linhaY: y };
+        return;
+      }
+    });
+    return achado;
+  }
+  // Linhas horizontais (traço de assinatura) da página, em coordenadas do PDF.
+  function rhLinhasHorizontais_(pg) {
+    return pg.getOperatorList().then(function (opl) {
+      var O = window.pdfjsLib.OPS, pilha = [], m = [1, 0, 0, 1, 0, 0], linhas = [];
+      function mul(a, b) { return [a[0]*b[0]+a[2]*b[1], a[1]*b[0]+a[3]*b[1], a[0]*b[2]+a[2]*b[3], a[1]*b[2]+a[3]*b[3], a[0]*b[4]+a[2]*b[5]+a[4], a[1]*b[4]+a[3]*b[5]+a[5]]; }
+      function pt(x, y) { return [m[0]*x+m[2]*y+m[4], m[1]*x+m[3]*y+m[5]]; }
+      function add(p, q) {
+        var x0 = Math.min(p[0], q[0]), x1 = Math.max(p[0], q[0]);
+        if (Math.abs(p[1] - q[1]) < 2 && x1 - x0 > 60) linhas.push({ x0: x0, x1: x1, y: (p[1] + q[1]) / 2 });
+      }
+      for (var i = 0; i < opl.fnArray.length; i++) {
+        var fn = opl.fnArray[i], a = opl.argsArray[i];
+        if (fn === O.save) pilha.push(m.slice());
+        else if (fn === O.restore) m = pilha.pop() || m;
+        else if (fn === O.transform) m = mul(m, a);
+        else if (fn === O.constructPath) {
+          var ops = a[0], c = a[1], k = 0, atual = null;
+          for (var j = 0; j < ops.length; j++) {
+            if (ops[j] === O.rectangle) {
+              var x = c[k], y = c[k+1], w = c[k+2], h = c[k+3]; k += 4;
+              var p0 = pt(x, y), p1 = pt(x + w, y + h);
+              if (Math.abs(p1[1] - p0[1]) < 2) add([p0[0], p0[1]], [p1[0], p0[1]]);
+            } else if (ops[j] === O.moveTo) { atual = pt(c[k], c[k+1]); k += 2; }
+            else if (ops[j] === O.lineTo) { var q = pt(c[k], c[k+1]); k += 2; if (atual) add(atual, q); atual = q; }
+            else if (ops[j] === O.curveTo) k += 6;
+            else if (ops[j] === O.curveTo2 || ops[j] === O.curveTo3) k += 4;
+          }
+        }
+      }
+      return linhas;
+    }).catch(function () { return []; });
+  }
+  function rhAssinarPdf_(pdfB64, assinaturaDataUrl, nome) {
+    var bytes = rhB64ParaBytes_(pdfB64);
+    var alvo, itensPagina, assin, linhas;
+    return rhLibsPdf_().then(function () {
+      return window.pdfjsLib.getDocument({ data: bytes.slice() }).promise;
+    }).then(function (doc) {
+      return doc.getPage(doc.numPages);
+    }).then(function (pg) {
+      return Promise.all([pg.getTextContent(), rhLinhasHorizontais_(pg)]);
+    }).then(function (r) {
+      itensPagina = r[0].items; linhas = r[1];
+      alvo = rhLocalizarNome_(itensPagina, nome);
+      if (!alvo) throw new Error('não encontrei o nome "' + nome + '" na linha de assinatura da última página');
+      return rhPrepararAssinatura_(assinaturaDataUrl);
+    }).then(function (a) {
+      assin = a;
+      return window.PDFLib.PDFDocument.load(bytes);
+    }).then(function (pdf) {
+      var paginas = pdf.getPages(), pagina = paginas[paginas.length - 1];
+      var topoNome = alvo.y + alvo.h * 0.8;
+      // linha logo acima do nome (até 10 pt), que cubra o nome
+      var cand = linhas.filter(function (l) { return l.y >= topoNome - 1 && l.y - topoNome <= 10 && l.x0 <= alvo.x0 + 5 && l.x1 >= alvo.x1 - 5; });
+      cand.sort(function (a, b) { return a.y - b.y; });
+      var lx0 = alvo.x0 - 20, lx1 = alvo.x1 + 20, ly = topoNome + 2;
+      if (cand.length) { lx0 = cand[0].x0; lx1 = cand[0].x1; ly = cand[0].y; }
+      var cx = (lx0 + lx1) / 2;
+      var acima = itensPagina.filter(function (it) {
+        var y = it.transform[5], x = it.transform[4];
+        return it.str.trim() && y > ly + 0.5 && x < cx + 85 && x + it.width > cx - 85;
+      }).map(function (it) { return it.transform[5]; });
+      var gap = acima.length ? Math.min.apply(null, acima) - ly : 40;
+      var bf = assin.baseFrac || 1;
+      var h = Math.min(26, Math.max(16, gap - 1)) / bf, w = h * assin.razao;
+      var maxW = Math.min(165, (lx1 - lx0) * 0.85);
+      if (w > maxW) { w = maxW; h = w / assin.razao; }
+      return pdf.embedPng(assin.dataUrl).then(function (img) {
+        pagina.drawImage(img, { x: cx - w / 2, y: ly + 0.8 - h * (1 - bf), width: w, height: h });
+        return pdf.save();
+      });
+    }).then(function (saida) {
+      return rhBytesParaB64_(new Uint8Array(saida));
+    });
+  }
+
+  // ---------- Funções ----------
+
+  function carregarFuncoes_() {
+    var funcoesCarregadas = null, pendentes = 2;
+    function pronto() { if (--pendentes === 0) desenharListaFuncoes_(funcoesCarregadas); }
+    google.script.run.withSuccessHandler(function (r) { RH_TOTAL_ENCARGOS_CACHE = r; pronto(); }).withFailureHandler(mostrarErroGeral).obterTotalPercentualEncargosRH(ESTADO.token);
+    google.script.run.withSuccessHandler(function (r) { funcoesCarregadas = r; pronto(); }).withFailureHandler(mostrarErroGeral).listarFuncoes(ESTADO.token);
+  }
+
+  function desenharListaFuncoes_(funcoes) {
+    RH_FUNCOES_CACHE = funcoes;
+    var podeCriar = ESTADO.usuario.permissoes.rh.criar;
+    var html = '';
+    if (podeCriar) {
+      html += '<div class="barra-acoes"><button class="botao-primario" style="width:auto;" onclick="abrirFormularioFuncao_(null)">+ Nova Função</button></div>';
+    }
+    html += '<div class="cartao"><div style="overflow-x:auto;"><table><thead><tr><th>Função</th><th>Salário/h</th><th>Custo/h Total</th><th>Status</th><th></th></tr></thead><tbody>';
+    funcoes.forEach(function (fc) {
+      html += '<tr>' +
+        '<td>' + escaparHtml(fc.nome) + '</td>' +
+        '<td>' + formatarMoeda(fc.custo.salarioHora) + '</td>' +
+        '<td><strong>' + formatarMoeda(fc.custo.custoHoraTotal) + '</strong></td>' +
+        '<td><span class="selo ' + (fc.ativo ? 'selo-ativo' : 'selo-inativo') + '">' + (fc.ativo ? 'Ativo' : 'Inativo') + '</span></td>' +
+        '<td><button class="botao-secundario" onclick="abrirFormularioFuncao_(\'' + fc.id + '\')">Abrir</button></td>' +
+        '</tr>';
+    });
+    if (funcoes.length === 0) html += '<tr><td colspan="5">Nenhuma função cadastrada.</td></tr>';
+    html += '</tbody></table></div></div><div id="funcao-detalhe" style="margin-top:16px;"></div>';
+    document.getElementById('rh-subconteudo').innerHTML = html;
+  }
+
+  function abrirFormularioFuncao_(funcaoId) {
+    var funcao = funcaoId ? RH_FUNCOES_CACHE.filter(function (f) { return f.id === funcaoId; })[0] : null;
+    desenharFormularioFuncao_(funcao);
+  }
+
+  function desenharFormularioFuncao_(funcao) {
+    var editando = !!funcao;
+    var v = editando ? funcao : { nome: '', salarioHora: 0, ferramentasAnual: 0, asoAnual: 0, epiAnual: 0, uniformeAnual: 0, beneficiosMensal: 0, ativo: true };
+
+    var campo = function (id, rotulo, valor) {
+      return '<div style="flex:1; min-width:150px;"><label>' + rotulo + '</label>' +
+        '<input type="number" step="0.01" id="' + id + '" value="' + valor + '" oninput="recalcularPreviaFuncao_()"></div>';
+    };
+
+    var html = '<div class="cartao"><h3 style="margin-top:0;">' + (editando ? 'Editar Função' : 'Nova Função') + '</h3>' +
+      '<label>Nome da Função</label><input type="text" id="fc-nome" value="' + escaparHtml(v.nome) + '">' +
+
+      '<h3>Salário</h3>' +
+      '<div style="display:flex; gap:12px; align-items:flex-end; flex-wrap:wrap;">' +
+      campo('fc-salario-hora', 'Salário por hora (R$)', v.salarioHora) +
+      '<div style="flex:1; min-width:150px;"><label>Encargos/h (calculado)</label><input type="text" id="fc-preview-encargos" value="" disabled></div>' +
+      '</div>' +
+      '<p style="color:var(--texto-suave); font-size:12px;">Os encargos trabalhistas (13º, férias, FGTS, etc.) são calculados automaticamente sobre o salário/hora, com base nos percentuais definidos na aba "Encargos Trabalhistas".</p>' +
+
+      '<h3>Custos Anuais (informe o valor anual — o custo por hora é calculado automaticamente, considerando 190h/mês)</h3>' +
+      '<div style="display:flex; gap:12px; align-items:flex-end; flex-wrap:wrap;">' +
+      campo('fc-ferramentas-anual', 'Ferramentas básicas (anual)', v.ferramentasAnual) +
+      '<div style="flex:1; min-width:120px;"><label>&nbsp;</label><input type="text" id="fc-preview-ferramentas" value="" disabled></div>' +
+      '</div>' +
+      '<div style="display:flex; gap:12px; align-items:flex-end; flex-wrap:wrap;">' +
+      campo('fc-aso-anual', 'ASO (anual)', v.asoAnual) +
+      '<div style="flex:1; min-width:120px;"><label>&nbsp;</label><input type="text" id="fc-preview-aso" value="" disabled></div>' +
+      '</div>' +
+      '<div style="display:flex; gap:12px; align-items:flex-end; flex-wrap:wrap;">' +
+      campo('fc-epi-anual', 'EPI (anual)', v.epiAnual) +
+      '<div style="flex:1; min-width:120px;"><label>&nbsp;</label><input type="text" id="fc-preview-epi" value="" disabled></div>' +
+      '</div>' +
+      '<div style="display:flex; gap:12px; align-items:flex-end; flex-wrap:wrap;">' +
+      campo('fc-uniforme-anual', 'Uniforme (anual)', v.uniformeAnual) +
+      '<div style="flex:1; min-width:120px;"><label>&nbsp;</label><input type="text" id="fc-preview-uniforme" value="" disabled></div>' +
+      '</div>' +
+
+      '<h3>Benefícios</h3>' +
+      '<div style="display:flex; gap:12px; align-items:flex-end; flex-wrap:wrap;">' +
+      campo('fc-beneficios-mensal', 'Benefícios (VT, VR, plano de saúde etc. — mensal)', v.beneficiosMensal) +
+      '<div style="flex:1; min-width:120px;"><label>&nbsp;</label><input type="text" id="fc-preview-beneficios" value="" disabled></div>' +
+      '</div>' +
+
+      '<div class="cartao" style="background:#f4f6f8; margin-top:14px;">' +
+      '<strong>Custo por hora total: </strong><span id="fc-preview-total" style="font-size:18px; color:var(--laranja); font-weight:bold;"></span>' +
+      '</div>' +
+
+      '<div id="fc-erro" class="mensagem-erro" style="margin-top:10px;"></div>' +
+      '<button class="botao-primario" style="width:auto; margin-top:8px;" onclick="salvarFuncao_(' + (editando ? '\'' + funcao.id + '\'' : 'null') + ')">Salvar</button> ' +
+      (editando ?
+        '<button class="' + (funcao.ativo ? 'botao-perigo' : 'botao-primario') + '" style="width:auto;" onclick="alternarStatusFuncao_(\'' + funcao.id + '\', ' + (!funcao.ativo) + ')">' + (funcao.ativo ? 'Desativar' : 'Ativar') + '</button> '
+        : '') +
+      '<button class="botao-secundario" onclick="document.getElementById(\'funcao-detalhe\').innerHTML=\'\'">Cancelar</button>' +
+      '</div>';
+
+    document.getElementById('funcao-detalhe').innerHTML = html;
+    recalcularPreviaFuncao_();
+  }
+
+  function recalcularPreviaFuncao_() {
+    var salarioHora = Number(document.getElementById('fc-salario-hora').value) || 0;
+    var ferramentasAnual = Number(document.getElementById('fc-ferramentas-anual').value) || 0;
+    var asoAnual = Number(document.getElementById('fc-aso-anual').value) || 0;
+    var epiAnual = Number(document.getElementById('fc-epi-anual').value) || 0;
+    var uniformeAnual = Number(document.getElementById('fc-uniforme-anual').value) || 0;
+    var beneficiosMensal = Number(document.getElementById('fc-beneficios-mensal').value) || 0;
+    var horasAno = 190 * 12;
+
+    var totalEncargosPct = RH_TOTAL_ENCARGOS_CACHE || 0;
+    var encargosHora = salarioHora * (totalEncargosPct / 100);
+    var ferramentasHora = ferramentasAnual / horasAno;
+    var asoHora = asoAnual / horasAno;
+    var epiHora = epiAnual / horasAno;
+    var uniformeHora = uniformeAnual / horasAno;
+    var beneficiosHora = beneficiosMensal / 190;
+    var total = salarioHora + encargosHora + ferramentasHora + asoHora + epiHora + uniformeHora + beneficiosHora;
+
+    document.getElementById('fc-preview-encargos').value = formatarMoeda(encargosHora) + '/h (' + totalEncargosPct.toFixed(2) + '%)';
+    document.getElementById('fc-preview-ferramentas').value = formatarMoeda(ferramentasHora) + '/h';
+    document.getElementById('fc-preview-aso').value = formatarMoeda(asoHora) + '/h';
+    document.getElementById('fc-preview-epi').value = formatarMoeda(epiHora) + '/h';
+    document.getElementById('fc-preview-uniforme').value = formatarMoeda(uniformeHora) + '/h';
+    document.getElementById('fc-preview-beneficios').value = formatarMoeda(beneficiosHora) + '/h';
+    document.getElementById('fc-preview-total').textContent = formatarMoeda(total) + ' / hora';
+  }
+
+  function salvarFuncao_(funcaoId) {
+    var dados = {
+      nome: document.getElementById('fc-nome').value.trim(),
+      salarioHora: document.getElementById('fc-salario-hora').value,
+      ferramentasAnual: document.getElementById('fc-ferramentas-anual').value,
+      asoAnual: document.getElementById('fc-aso-anual').value,
+      epiAnual: document.getElementById('fc-epi-anual').value,
+      uniformeAnual: document.getElementById('fc-uniforme-anual').value,
+      beneficiosMensal: document.getElementById('fc-beneficios-mensal').value
+    };
+    var erroBox = document.getElementById('fc-erro');
+    erroBox.style.display = 'none';
+
+    var chamada = google.script.run
+      .withSuccessHandler(function () { mostrarAviso('Função salva.', 'sucesso'); carregarFuncoes_(); })
+      .withFailureHandler(function (erro) {
+        erroBox.textContent = erro.message || 'Erro ao salvar.';
+        erroBox.style.display = 'block';
+      });
+
+    if (funcaoId) chamada.editarFuncao(ESTADO.token, funcaoId, dados);
+    else chamada.criarFuncao(ESTADO.token, dados);
+  }
+
+  function alternarStatusFuncao_(funcaoId, ativo) {
+    google.script.run
+      .withSuccessHandler(function () { mostrarAviso('Status atualizado.', 'sucesso'); carregarFuncoes_(); })
+      .withFailureHandler(mostrarErroGeral)
+      .alternarStatusFuncao(ESTADO.token, funcaoId, ativo);
+  }
+
+  // ---------- Encargos Trabalhistas ----------
+
+  function carregarEncargos_() {
+    google.script.run
+      .withSuccessHandler(desenharEncargos_)
+      .withFailureHandler(mostrarErroGeral)
+      .obterConfigEncargosRH(ESTADO.token);
+  }
+
+  function desenharEncargos_(lista) {
+    var podeEditar = ESTADO.usuario.permissoes.rh.editar;
+    var html = '<div class="cartao">' +
+      '<h3 style="margin-top:0;">Encargos Trabalhistas</h3>' +
+      '<p style="color:var(--texto-suave); font-size:13px;">Percentuais aplicados sobre o salário/hora de cada função para compor o custo de encargos (13º, férias, FGTS, rescisão, INSS patronal etc.). Ajuste conforme a realidade contábil da empresa.</p>' +
+      '<div id="encargos-linhas"></div>' +
+      (podeEditar ? '<button class="botao-secundario" style="width:auto; margin-top:8px;" onclick="adicionarLinhaEncargo_()">+ Adicionar encargo</button>' : '') +
+      '<p style="margin-top:14px;"><strong>Total: <span id="encargos-total"></span></strong></p>' +
+      '<div id="encargos-erro" class="mensagem-erro"></div>' +
+      (podeEditar ? '<button class="botao-primario" style="width:auto;" onclick="salvarEncargos_()">Salvar</button>' : '') +
+      '</div>';
+    document.getElementById('rh-subconteudo').innerHTML = html;
+
+    var container = document.getElementById('encargos-linhas');
+    lista.forEach(function (e) { adicionarLinhaEncargo_(e.id, e.nome, e.percentual); });
+    if (lista.length === 0) adicionarLinhaEncargo_();
+    recalcularTotalEncargos_();
+  }
+
+  function adicionarLinhaEncargo_(id, nome, percentual) {
+    var container = document.getElementById('encargos-linhas');
+    var podeEditar = ESTADO.usuario.permissoes.rh.editar;
+    var seq = RH_ENCARGO_SEQ++;
+    var linha = document.createElement('div');
+    linha.className = 'linha-encargo';
+    linha.dataset.id = id || '';
+    linha.style.cssText = 'display:flex; gap:10px; align-items:center; margin-bottom:6px; flex-wrap:wrap;';
+    linha.innerHTML =
+      '<input type="text" class="encargo-nome" placeholder="Nome do encargo" value="' + escaparHtml(nome || '') + '" style="flex:2;"' + (podeEditar ? '' : ' disabled') + '>' +
+      '<input type="number" step="0.01" class="encargo-pct" placeholder="%" value="' + (percentual != null ? percentual : '') + '" style="width:100px;" oninput="recalcularTotalEncargos_()"' + (podeEditar ? '' : ' disabled') + '>' +
+      (podeEditar ? '<button class="botao-perigo" onclick="this.parentElement.remove(); recalcularTotalEncargos_();">Remover</button>' : '');
+    container.appendChild(linha);
+  }
+
+  function recalcularTotalEncargos_() {
+    var total = 0;
+    Array.prototype.forEach.call(document.querySelectorAll('.linha-encargo .encargo-pct'), function (input) {
+      total += Number(input.value) || 0;
+    });
+    RH_TOTAL_ENCARGOS_CACHE = total;
+    var totalEl = document.getElementById('encargos-total');
+    if (totalEl) totalEl.textContent = total.toFixed(2) + '%';
+  }
+
+  function salvarEncargos_() {
+    var lista = [];
+    Array.prototype.forEach.call(document.querySelectorAll('.linha-encargo'), function (linha) {
+      var nome = linha.querySelector('.encargo-nome').value.trim();
+      var percentual = linha.querySelector('.encargo-pct').value;
+      if (!nome) return;
+      lista.push({ id: linha.dataset.id || null, nome: nome, percentual: percentual });
+    });
+    var erroBox = document.getElementById('encargos-erro');
+    erroBox.style.display = 'none';
+
+    google.script.run
+      .withSuccessHandler(function () { mostrarAviso('Encargos salvos.', 'sucesso'); carregarEncargos_(); })
+      .withFailureHandler(function (erro) {
+        erroBox.textContent = erro.message || 'Erro ao salvar.';
+        erroBox.style.display = 'block';
+      })
+      .salvarConfigEncargosRH(ESTADO.token, lista);
+  }
+
+  // ---------- Horas Extras e Adicional Noturno ----------
+
+  function carregarConfigHorasExtras_() {
+    google.script.run
+      .withSuccessHandler(desenharConfigHorasExtras_)
+      .withFailureHandler(mostrarErroGeral)
+      .obterConfigHorasExtras(ESTADO.token);
+  }
+
+  function desenharConfigHorasExtras_(config) {
+    var podeEditar = ESTADO.usuario.permissoes.rh.editar;
+    var desativado = podeEditar ? '' : ' disabled';
+    var html = '<div class="cartao">' +
+      '<h3 style="margin-top:0;">Horas Extras e Adicional Noturno</h3>' +
+      '<p style="color:var(--texto-suave); font-size:13px;">Aplicados automaticamente sobre a mão de obra apontada no RDO, com base no horário de início/fim de cada funcionário.</p>' +
+
+      '<label>Jornada normal antes de virar hora extra (horas/dia)</label>' +
+      '<input type="number" id="he-jornada" min="1" step="0.5" value="' + config.jornadaNormalHoras + '"' + desativado + ' style="width:120px;">' +
+
+      '<div style="display:flex; gap:12px; margin-top:10px; flex-wrap:wrap;">' +
+      '<div style="flex:1;"><label>Hora extra além da jornada, ou em sábado (%)</label><input type="number" id="he-extra50" min="0" step="0.01" value="' + config.percentualExtra50 + '"' + desativado + '></div>' +
+      '<div style="flex:1;"><label>Hora extra em domingo ou feriado (%)</label><input type="number" id="he-extra100" min="0" step="0.01" value="' + config.percentualExtra100 + '"' + desativado + '></div>' +
+      '</div>' +
+
+      '<h3>Adicional Noturno</h3>' +
+      '<div style="display:flex; gap:12px; flex-wrap:wrap;">' +
+      '<div style="flex:1;"><label>Percentual (%)</label><input type="number" id="he-noturno-pct" min="0" step="0.01" value="' + config.percentualNoturno + '"' + desativado + '></div>' +
+      '<div style="flex:1;"><label>Início da noite</label><input type="time" id="he-noturno-inicio" value="' + config.horaInicioNoturno + '"' + desativado + '></div>' +
+      '<div style="flex:1;"><label>Fim da noite</label><input type="time" id="he-noturno-fim" value="' + config.horaFimNoturno + '"' + desativado + '></div>' +
+      '</div>' +
+      '<p style="color:var(--texto-suave); font-size:12px;">Quando uma hora extra cair dentro do horário noturno, os dois percentuais se somam sobre o valor/hora.</p>' +
+
+      (podeEditar ? '<div id="he-erro" class="mensagem-erro" style="margin-top:12px;"></div><button class="botao-primario" style="width:auto; margin-top:8px;" onclick="salvarConfigHorasExtras_()">Salvar</button>' : '') +
+      '</div>';
+    document.getElementById('rh-subconteudo').innerHTML = html;
+  }
+
+  function salvarConfigHorasExtras_() {
+    var dados = {
+      jornadaNormalHoras: document.getElementById('he-jornada').value,
+      percentualExtra50: document.getElementById('he-extra50').value,
+      percentualExtra100: document.getElementById('he-extra100').value,
+      percentualNoturno: document.getElementById('he-noturno-pct').value,
+      horaInicioNoturno: document.getElementById('he-noturno-inicio').value,
+      horaFimNoturno: document.getElementById('he-noturno-fim').value
+    };
+    var erroBox = document.getElementById('he-erro');
+    erroBox.style.display = 'none';
+
+    google.script.run
+      .withSuccessHandler(function () { mostrarAviso('Configuração salva.', 'sucesso'); carregarConfigHorasExtras_(); })
+      .withFailureHandler(function (erro) {
+        erroBox.textContent = erro.message || 'Erro ao salvar.';
+        erroBox.style.display = 'block';
+      })
+      .salvarConfigHorasExtras(ESTADO.token, dados);
+  }
+
+  // ---------- Relatório de Documentos a Vencer ----------
+
+  function carregarRelatorioVencimentos_() {
+    google.script.run
+      .withSuccessHandler(desenharRelatorioVencimentos_)
+      .withFailureHandler(mostrarErroGeral)
+      .relatorioDocumentosVencendo(ESTADO.token);
+  }
+
+  function desenharRelatorioVencimentos_(lista) {
+    var html = '<div class="cartao"><h3 style="margin-top:0;">Documentos a Vencer (30 dias) ou Vencidos</h3>' +
+      '<div style="overflow-x:auto;"><table><thead><tr><th>Funcionário</th><th>Documento</th><th>Validade</th><th>Situação</th></tr></thead><tbody>';
+    lista.forEach(function (d) {
+      var cor = d.vencido ? 'color:var(--erro); font-weight:bold;' : 'color:var(--laranja); font-weight:bold;';
+      var situacao = d.vencido ? ('Vencido há ' + Math.abs(d.diasParaVencer) + ' dia(s)') : ('Vence em ' + d.diasParaVencer + ' dia(s)');
+      html += '<tr>' +
+        '<td>' + escaparHtml(d.nomeFuncionario) + '</td>' +
+        '<td>' + escaparHtml(d.tipoDocumento) + '</td>' +
+        '<td>' + formatarDataBrCliente_(d.validade) + '</td>' +
+        '<td style="' + cor + '">' + situacao + '</td>' +
+        '</tr>';
+    });
+    if (lista.length === 0) html += '<tr><td colspan="4">Nenhum documento a vencer nos próximos 30 dias.</td></tr>';
+    html += '</tbody></table></div></div>';
+    document.getElementById('rh-subconteudo').innerHTML = html;
+  }
+
+  // ---------- Folha de Pagamento ----------
+
+  function mesAtualIso_() {
+    var hoje = new Date();
+    return hoje.getFullYear() + '-' + ('0' + (hoje.getMonth() + 1)).slice(-2);
+  }
+</script>

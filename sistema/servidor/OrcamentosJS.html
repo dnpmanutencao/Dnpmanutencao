@@ -1,0 +1,2021 @@
+<script>
+  var ITENS_CACHE = { material: [], mao_de_obra: [] };
+  var ORCAMENTO_ATUAL = null;
+  var COMPOSICAO_ATUAL = null;
+  var CACHE_BUSCA_ITEM = {};
+  var TIPO_ITEM_CACHE = {};
+  var TIPO_ITEM_PENDENTE = {};
+
+  // ---------- Componente reutilizável: busca de item (substitui <select>) ----------
+
+  function componenteBuscaItemHtml_(idBase) {
+    return '<div class="busca-item-container">' +
+      '<input type="text" id="' + idBase + '-busca" class="busca-item-input" autocomplete="off" placeholder="Carregando..." ' +
+      'oninput="filtrarBuscaItem(\'' + idBase + '\')" onfocus="filtrarBuscaItem(\'' + idBase + '\')" onblur="fecharBuscaItemComAtraso(\'' + idBase + '\')">' +
+      '<input type="hidden" id="' + idBase + '-id">' +
+      '<div id="' + idBase + '-resultados" class="busca-item-resultados oculto"></div>' +
+      '</div>';
+  }
+
+  function carregarCacheBuscaItem(idBase, tipo, selecionarId) {
+    var campoBusca = document.getElementById(idBase + '-busca');
+    var campoId = document.getElementById(idBase + '-id');
+    campoBusca.value = '';
+    campoId.value = '';
+
+    function aplicar(lista) {
+      CACHE_BUSCA_ITEM[idBase] = lista;
+      campoBusca.placeholder = lista.length === 0 ? 'Nenhum item cadastrado' : 'Digite o código ou nome...';
+      if (selecionarId) {
+        var item = lista.filter(function (i) { return i.id === selecionarId; })[0];
+        if (item) selecionarBuscaItem(idBase, item.id);
+      }
+    }
+
+    // Reaproveita a mesma lista entre todas as etapas do orçamento: evita uma
+    // ida ao servidor por etapa para buscar o mesmo catálogo de itens.
+    if (TIPO_ITEM_CACHE[tipo]) { aplicar(TIPO_ITEM_CACHE[tipo]); return; }
+
+    campoBusca.placeholder = 'Carregando...';
+
+    if (TIPO_ITEM_PENDENTE[tipo]) { TIPO_ITEM_PENDENTE[tipo].push(aplicar); return; }
+    TIPO_ITEM_PENDENTE[tipo] = [aplicar];
+
+    var chamada = google.script.run.withSuccessHandler(function (lista) {
+      TIPO_ITEM_CACHE[tipo] = lista;
+      var pendentes = TIPO_ITEM_PENDENTE[tipo] || [];
+      delete TIPO_ITEM_PENDENTE[tipo];
+      pendentes.forEach(function (cb) { cb(lista); });
+    }).withFailureHandler(mostrarErroGeral);
+
+    if (tipo === 'composicao') chamada.listarComposicoes(ESTADO.token);
+    else if (tipo === 'material') chamada.listarItensMaterial(ESTADO.token);
+    else chamada.listarItensMaoDeObra(ESTADO.token);
+  }
+
+  function normalizarBusca_(texto) {
+    // Remove acentos (marcas diacríticas combinantes, faixa Unicode 768-879) para que a busca
+    // encontre itens independente de o texto ter sido digitado ou cadastrado com ou sem acento.
+    var base = String(texto || '').toLowerCase().normalize('NFD');
+    var resultado = '';
+    for (var i = 0; i < base.length; i++) {
+      var codigo = base.charCodeAt(i);
+      if (codigo < 768 || codigo > 879) resultado += base.charAt(i);
+    }
+    return resultado;
+  }
+
+  function filtrarBuscaItem(idBase) {
+    var termo = normalizarBusca_(document.getElementById(idBase + '-busca').value.trim());
+    var lista = CACHE_BUSCA_ITEM[idBase] || [];
+    var filtrados = termo === '' ? lista : lista.filter(function (i) {
+      return (i.codigo && normalizarBusca_(i.codigo).indexOf(termo) !== -1) ||
+        (i.nome && normalizarBusca_(i.nome).indexOf(termo) !== -1);
+    });
+    filtrados = filtrados.slice().sort(function (a, b) { return (a.nome || '').localeCompare(b.nome || ''); });
+
+    var LIMITE_EXIBICAO = 50;
+    var caixa = document.getElementById(idBase + '-resultados');
+    if (filtrados.length === 0) {
+      caixa.innerHTML = '<div class="busca-item-vazio">Nenhum item encontrado' + (termo ? ' para "' + escaparHtml(termo) + '"' : '') + '.</div>';
+    } else {
+      caixa.innerHTML = filtrados.slice(0, LIMITE_EXIBICAO).map(function (i) {
+        return '<div class="busca-item-opcao" onmousedown="selecionarBuscaItem(\'' + idBase + '\', \'' + i.id + '\')">' +
+          '<strong>' + escaparHtml(i.codigo || '') + '</strong> — ' + escaparHtml(i.nome) +
+          '<span class="busca-item-preco">' + formatarMoeda(i.custoUnitario) + '/' + escaparHtml(i.unidade) + '</span>' +
+          '</div>';
+      }).join('');
+      if (filtrados.length > LIMITE_EXIBICAO) {
+        caixa.innerHTML += '<div class="busca-item-vazio">Mostrando ' + LIMITE_EXIBICAO + ' de ' + filtrados.length + ' — continue digitando para refinar a busca.</div>';
+      }
+    }
+    caixa.classList.remove('oculto');
+  }
+
+  function selecionarBuscaItem(idBase, itemId) {
+    var lista = CACHE_BUSCA_ITEM[idBase] || [];
+    var item = lista.filter(function (i) { return i.id === itemId; })[0];
+    if (!item) return;
+    document.getElementById(idBase + '-id').value = item.id;
+    document.getElementById(idBase + '-busca').value = (item.codigo ? item.codigo + ' — ' : '') + item.nome;
+    document.getElementById(idBase + '-resultados').classList.add('oculto');
+  }
+
+  function fecharBuscaItemComAtraso(idBase) {
+    setTimeout(function () {
+      var caixa = document.getElementById(idBase + '-resultados');
+      if (caixa) caixa.classList.add('oculto');
+    }, 150);
+  }
+
+  function renderizarModuloOrcamentos(conteudo) {
+    TIPO_ITEM_CACHE = {};
+    TIPO_ITEM_PENDENTE = {};
+    conteudo.innerHTML =
+      '<h2>Orçamentos</h2>' +
+      '<div class="sub-tabs" id="orc-subtabs">' +
+      '<button class="sub-tab ativo" data-tab="lista" onclick="mudarAbaOrcamentos(\'lista\')">Orçamentos</button>' +
+      '<button class="sub-tab" data-tab="maodeobra" onclick="mudarAbaOrcamentos(\'maodeobra\')">Mão de Obra</button>' +
+      '<button class="sub-tab" data-tab="materiais" onclick="mudarAbaOrcamentos(\'materiais\')">Materiais</button>' +
+      '<button class="sub-tab" data-tab="composicoes" onclick="mudarAbaOrcamentos(\'composicoes\')">Composições</button>' +
+      '<button class="sub-tab" data-tab="bdi" onclick="mudarAbaOrcamentos(\'bdi\')">BDI Padrão</button>' +
+      '<button class="sub-tab" data-tab="tabelahh" onclick="mudarAbaOrcamentos(\'tabelahh\')">Tabela HH</button>' +
+      '</div>' +
+      '<div id="orc-subconteudo">Carregando...</div>';
+    mudarAbaOrcamentos('lista');
+  }
+
+  function mudarAbaOrcamentos(aba) {
+    Array.prototype.forEach.call(document.querySelectorAll('#orc-subtabs .sub-tab'), function (b) {
+      b.classList.toggle('ativo', b.dataset.tab === aba);
+    });
+    if (aba === 'lista') renderizarListaOrcamentos();
+    else if (aba === 'maodeobra') renderizarItens('mao_de_obra');
+    else if (aba === 'materiais') renderizarItens('material');
+    else if (aba === 'composicoes') renderizarComposicoes();
+    else if (aba === 'bdi') renderizarBDIPadrao(); else if (aba === 'tabelahh') renderizarTabelaHhConfig();
+  }
+
+  function formatarMoeda(valor) {
+    return 'R$ ' + (Number(valor) || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  }
+
+  function formatarPercentual(valor) {
+    return ((Number(valor) || 0) * 100).toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + '%';
+  }
+
+  // ---------- Lista de Orçamentos ----------
+
+  function renderizarListaOrcamentos() {
+    var container = document.getElementById('orc-subconteudo');
+    var inicio = Date.now();
+    container.innerHTML = 'Carregando... (0s)';
+    var contadorVivo = setInterval(function () {
+      var seg = Math.floor((Date.now() - inicio) / 1000);
+      if (container.innerHTML.indexOf('Carregando') !== -1) {
+        container.innerHTML = 'Carregando... (' + seg + 's)';
+      } else {
+        clearInterval(contadorVivo);
+      }
+    }, 1000);
+    google.script.run
+      .withSuccessHandler(function (orcamentos) {
+        clearInterval(contadorVivo);
+        try {
+          desenharListaOrcamentos(orcamentos || []);
+        } catch (e) {
+          container.innerHTML = '<div class="mensagem-erro" style="display:block;">Erro ao exibir orçamentos: ' + escaparHtml(e.message) + '</div>';
+        }
+      })
+      .withFailureHandler(function (erro) {
+        clearInterval(contadorVivo);
+        mostrarErroGeral(erro);
+      })
+      .listarOrcamentos(ESTADO.token);
+  }
+
+  function classeSeloStatusOrcamento(status) {
+    if (status === 'Aprovado') return 'selo-ativo';
+    if (status === 'Reprovado') return 'selo-inativo';
+    if (status === 'Arquivado') return 'selo-inativo';
+    if (status === 'Enviado') return 'selo-prospecto';
+    return '';
+  }
+
+  // Coluna do Kanban = status real do orçamento (rótulo só muda a exibição, o valor
+  // gravado continua o mesmo de sempre — statusValidos em atualizarStatusOrcamento).
+  var STATUS_ORCAMENTO_COLUNAS = [
+    { status: 'Rascunho', titulo: 'Em Orçamentação' },
+    { status: 'Enviado', titulo: 'Enviados' },
+    { status: 'Aprovado', titulo: 'Aprovados' },
+    { status: 'Reprovado', titulo: 'Recusados' },
+    { status: 'Arquivado', titulo: 'Arquivados' }
+  ];
+
+  function desenharListaOrcamentos(orcamentos) {
+    var podeCriar = ESTADO.usuario.permissoes.orcamentos.criar;
+    var podeEditar = ESTADO.usuario.permissoes.orcamentos.editar;
+    var html = '';
+
+    if (podeCriar) {
+      html += '<div class="barra-acoes"><button class="botao-primario" style="width:auto;" onclick="abrirFormularioNovoOrcamento()">+ Novo Orçamento</button></div>';
+    }
+
+    html += '<div class="kanban-linha">';
+    STATUS_ORCAMENTO_COLUNAS.forEach(function (coluna) {
+      var cards = orcamentos.filter(function (o) { return o.status === coluna.status; });
+      html += '<div class="kanban-coluna"' +
+        (podeEditar ? ' ondragover="permitirSoltarOrcamento_(event)" ondragleave="saindoSoltaOrcamento_(event)" ondrop="soltarOrcamento_(event, \'' + coluna.status + '\')"' : '') + '>' +
+        '<div class="kanban-coluna-titulo"><span>' + coluna.titulo + '</span><span>' + cards.length + '</span></div>';
+
+      if (cards.length === 0) {
+        html += '<p style="color:var(--texto-suave); font-size:12px; padding:4px 2px;">Nenhum orçamento.</p>';
+      }
+      cards.forEach(function (o) {
+        html += '<div class="kanban-card"' + (podeEditar ? ' draggable="true" ondragstart="iniciarArrastoOrcamento_(event, \'' + o.id + '\')"' : '') + '>' +
+          '<div class="kanban-card-titulo">Nº ' + o.numeroProposta + '-' + o.anoProposta + ' — ' + escaparHtml(o.titulo) + '</div>' +
+          '<div class="kanban-card-info">' + escaparHtml(o.nomeCliente) + '</div>' +
+          '<div class="kanban-card-acoes"><button class="botao-secundario" onclick="abrirDetalheOrcamento(\'' + o.id + '\')">Ver</button></div>' +
+          '</div>';
+      });
+
+      html += '</div>';
+    });
+    html += '</div>';
+
+    if (podeCriar) {
+      html += '<div id="formulario-orcamento" class="cartao oculto">' +
+        '<h3 style="margin-top:0;">Novo Orçamento</h3>' +
+        '<label>Cliente</label><select id="orcamento-cliente"><option value="">Carregando...</option></select>' +
+        '<label>Título</label><input type="text" id="orcamento-titulo" placeholder="Ex: Manutenção preventiva - Linha 2">' +
+        '<div id="orcamento-erro" class="mensagem-erro"></div>' +
+        '<button class="botao-primario" style="width:auto;" onclick="salvarNovoOrcamento()">Criar</button> ' +
+        '<button class="botao-secundario" onclick="document.getElementById(\'formulario-orcamento\').classList.add(\'oculto\')">Cancelar</button>' +
+        '</div>';
+    }
+
+    document.getElementById('orc-subconteudo').innerHTML = html;
+  }
+
+  function iniciarArrastoOrcamento_(ev, id) {
+    ev.dataTransfer.setData('text/plain', id);
+  }
+
+  function permitirSoltarOrcamento_(ev) {
+    ev.preventDefault();
+    ev.currentTarget.classList.add('arrastando-sobre');
+  }
+
+  function saindoSoltaOrcamento_(ev) {
+    ev.currentTarget.classList.remove('arrastando-sobre');
+  }
+
+  function soltarOrcamento_(ev, status) {
+    ev.preventDefault();
+    ev.currentTarget.classList.remove('arrastando-sobre');
+    var id = ev.dataTransfer.getData('text/plain');
+    if (!id) return;
+    google.script.run
+      .withSuccessHandler(function () { mostrarAviso('Status atualizado.', 'sucesso'); renderizarListaOrcamentos(); })
+      .withFailureHandler(mostrarErroGeral)
+      .atualizarStatusOrcamento(ESTADO.token, id, status);
+  }
+
+  function abrirFormularioNovoOrcamento() {
+    document.getElementById('formulario-orcamento').classList.remove('oculto');
+    google.script.run
+      .withSuccessHandler(function (clientes) {
+        var select = document.getElementById('orcamento-cliente');
+        select.innerHTML = '<option value="">Selecione...</option>' +
+          clientes.map(function (c) { return '<option value="' + c.id + '">' + escaparHtml(c.nomeEmpresa) + '</option>'; }).join('');
+      })
+      .withFailureHandler(mostrarErroGeral)
+      .listarClientes(ESTADO.token);
+  }
+
+  function salvarNovoOrcamento() {
+    var dados = {
+      clienteId: document.getElementById('orcamento-cliente').value,
+      titulo: document.getElementById('orcamento-titulo').value.trim()
+    };
+    var erroBox = document.getElementById('orcamento-erro');
+    erroBox.style.display = 'none';
+
+    google.script.run
+      .withSuccessHandler(function (resultado) { abrirDetalheOrcamento(resultado.id); })
+      .withFailureHandler(function (erro) {
+        erroBox.textContent = erro.message || 'Erro ao criar orçamento.';
+        erroBox.style.display = 'block';
+      })
+      .criarOrcamento(ESTADO.token, dados);
+  }
+
+  function abrirEdicaoCabecalhoOrcamento() {
+    var container = document.getElementById('cabecalho-orcamento');
+    if (!container || !ORCAMENTO_ATUAL) return;
+    container.innerHTML =
+      '<h3 style="margin-top:0;">Editar Orçamento</h3>' +
+      '<label>Cliente</label><select id="editar-orcamento-cliente"><option value="">Carregando...</option></select>' +
+      '<label>Título</label><input type="text" id="editar-orcamento-titulo">' +
+      '<div id="editar-orcamento-erro" class="mensagem-erro"></div>' +
+      '<button class="botao-primario" style="width:auto;" onclick="salvarEdicaoCabecalhoOrcamento()">Salvar</button> ' +
+      '<button class="botao-secundario" onclick="desenharDetalheOrcamento(ORCAMENTO_ATUAL)">Cancelar</button>';
+
+    document.getElementById('editar-orcamento-titulo').value = ORCAMENTO_ATUAL.titulo;
+
+    google.script.run
+      .withSuccessHandler(function (clientes) {
+        var select = document.getElementById('editar-orcamento-cliente');
+        if (!select) return;
+        select.innerHTML = '<option value="">Selecione...</option>' +
+          clientes.map(function (c) { return '<option value="' + c.id + '">' + escaparHtml(c.nomeEmpresa) + '</option>'; }).join('');
+        select.value = ORCAMENTO_ATUAL.clienteId;
+      })
+      .withFailureHandler(mostrarErroGeral)
+      .listarClientes(ESTADO.token);
+  }
+
+  function salvarEdicaoCabecalhoOrcamento() {
+    var dados = {
+      clienteId: document.getElementById('editar-orcamento-cliente').value,
+      titulo: document.getElementById('editar-orcamento-titulo').value.trim()
+    };
+    var erroBox = document.getElementById('editar-orcamento-erro');
+    erroBox.style.display = 'none';
+
+    google.script.run
+      .withSuccessHandler(function () { abrirDetalheOrcamento(ORCAMENTO_ATUAL.id); })
+      .withFailureHandler(function (erro) {
+        erroBox.textContent = erro.message || 'Erro ao salvar alterações.';
+        erroBox.style.display = 'block';
+      })
+      .editarDadosOrcamento(ESTADO.token, ORCAMENTO_ATUAL.id, dados);
+  }
+
+  function duplicarOrcamentoAtual() {
+    if (!ORCAMENTO_ATUAL) return;
+    google.script.run
+      .withSuccessHandler(function (resultado) { abrirDetalheOrcamento(resultado.id); })
+      .withFailureHandler(mostrarErroGeral)
+      .duplicarOrcamento(ESTADO.token, ORCAMENTO_ATUAL.id);
+  }
+
+  // ---------- Detalhe do Orçamento ----------
+
+  function abrirDetalheOrcamento(orcamentoId) {
+    var conteudo = document.getElementById('conteudo-modulo');
+    conteudo.innerHTML = '<h2>Orçamento</h2><div id="detalhe-orcamento-corpo">Carregando...</div>';
+    google.script.run
+      .withSuccessHandler(function (orcamento) { desenharDetalheOrcamento(orcamento); })
+      .withFailureHandler(mostrarErroGeral)
+      .obterOrcamento(ESTADO.token, orcamentoId);
+  }
+
+  function desenharDetalheOrcamento(orcamento) {
+    ORCAMENTO_ATUAL = orcamento;
+    var podeEditar = ESTADO.usuario.permissoes.orcamentos.editar;
+    var podeCriar = ESTADO.usuario.permissoes.orcamentos.criar;
+    var podeExcluir = ESTADO.usuario.permissoes.orcamentos.excluir;
+
+    var html = '<div class="barra-acoes" style="justify-content:flex-start;">' +
+      '<button class="botao-secundario" onclick="renderizarModuloOrcamentos(document.getElementById(\'conteudo-modulo\'))">&larr; Voltar</button>' +
+      (podeExcluir ? ' <button class="botao-perigo" onclick="confirmarExcluirOrcamento_()">Excluir</button>' : '') +
+      '</div>';
+
+    html += '<div class="cartao" id="cabecalho-orcamento"><div style="display:flex; justify-content:space-between; align-items:flex-start; flex-wrap:wrap; gap:10px;">' +
+      '<div><h3 style="margin:0 0 4px;">Nº ' + orcamento.numeroProposta + '-' + orcamento.anoProposta + ' — ' + escaparHtml(orcamento.titulo) +
+      (podeEditar ? ' <button class="botao-secundario" style="padding:2px 8px; font-size:12px;" onclick="abrirEdicaoCabecalhoOrcamento()">Editar</button>' : '') +
+      (podeCriar ? ' <button class="botao-secundario" style="padding:2px 8px; font-size:12px;" onclick="duplicarOrcamentoAtual()">Duplicar</button>' : '') + '</h3>' +
+      '<p style="margin:0; color:var(--texto-suave);">Cliente: ' + escaparHtml(orcamento.nomeCliente) + '</p></div>';
+
+    if (podeEditar) {
+      html += '<select onchange="mudarStatusOrcamento(this.value)" style="width:auto; margin:0;">' +
+        ['Rascunho', 'Enviado', 'Aprovado', 'Reprovado', 'Arquivado'].map(function (s) {
+          return '<option value="' + s + '"' + (orcamento.status === s ? ' selected' : '') + '>' + s + '</option>';
+        }).join('') + '</select>';
+    } else {
+      html += '<span class="selo ' + classeSeloStatusOrcamento(orcamento.status) + '">' + escaparHtml(orcamento.status) + '</span>';
+    }
+    html += '</div></div>';
+
+    if (podeCriar) {
+      html += '<div class="barra-acoes"><button class="botao-primario" style="width:auto;" onclick="abrirFormularioNovaEtapa()">+ Adicionar Etapa</button></div>' +
+        '<div id="formulario-nova-etapa" class="cartao oculto"></div>';
+    }
+
+    if (orcamento.etapas.length === 0) {
+      html += '<div class="cartao placeholder-modulo">Nenhuma etapa criada ainda. Adicione uma etapa para começar a montar o orçamento.</div>';
+    }
+
+    orcamento.etapas.forEach(function (etapa) {
+      html += etapaHtml_(etapa, podeEditar, podeCriar);
+    });
+
+    if (orcamento.etapas.length > 0) {
+      html += resumoBDIOrcamentoHtml_(orcamento);
+    }
+
+    html += hhItensCartaoHtml_();
+    html += hhCartaoHtml_();
+    html += condicoesPropostaHtml_(orcamento, podeEditar);
+
+    if (podeEditar) {
+      html += '<div class="cartao">' +
+        '<h3 style="margin-top:0;">Gerar Propostas</h3>' +
+        '<p style="color:var(--texto-suave); font-size:13px;">Gera dois PDFs (Comercial e Técnica) com os dados atuais e salva automaticamente na pasta "Propostas" do cliente no Drive.</p>' +
+        '<button class="botao-primario" style="width:auto;" onclick="gerarPropostasPdf()">Gerar Propostas (PDF)</button>' +
+        '<div id="gerar-propostas-resultado" style="margin-top:14px;"></div>' +
+        '<div id="propostas-geradas-lista" style="margin-top:14px;"></div>' +
+        '</div>';
+    }
+
+    var podeCriarProjeto = ESTADO.usuario.permissoes.projetos && ESTADO.usuario.permissoes.projetos.criar;
+    if (podeCriarProjeto && orcamento.status === 'Aprovado') {
+      html += '<div class="cartao" id="converter-projeto-cartao">' +
+        '<h3 style="margin-top:0;">Converter em Projeto</h3>' +
+        '<p style="color:var(--texto-suave); font-size:13px;">Este orçamento está aprovado. Converta-o em projeto para acompanhar a execução.</p>' +
+        '<div id="converter-projeto-conteudo">Verificando...</div>' +
+        '</div>';
+    }
+
+    document.getElementById('detalhe-orcamento-corpo').innerHTML = html;
+    orcamento.etapas.forEach(function (etapa) { if (podeCriar) carregarOpcoesItem(etapa.id); });
+    alternarCampoEscopo();
+
+    if (podeCriarProjeto && orcamento.status === 'Aprovado') {
+      verificarConversaoProjeto_(orcamento.id);
+    }
+    if (podeEditar) {
+      carregarPropostasGeradas_(orcamento.id);
+    }
+  }
+
+  var PROPOSTAS_GERADAS_CACHE = [];
+
+  function carregarPropostasGeradas_(orcamentoId) {
+    google.script.run
+      .withSuccessHandler(function (lista) {
+        PROPOSTAS_GERADAS_CACHE = lista;
+        desenharPropostasGeradas_(lista);
+      })
+      .withFailureHandler(mostrarErroGeral)
+      .listarPropostasGeradas(ESTADO.token, orcamentoId);
+  }
+
+  function desenharPropostasGeradas_(lista) {
+    var container = document.getElementById('propostas-geradas-lista');
+    if (!container) return;
+    if (lista.length === 0) {
+      container.innerHTML = '';
+      return;
+    }
+    var html = '<h4 style="margin-bottom:8px;">Propostas já geradas</h4>';
+    lista.forEach(function (p) {
+      html += '<div style="border:1px solid var(--borda, #e4e7ec); border-radius:8px; padding:10px; margin-bottom:8px;">' +
+        '<div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">' +
+        '<strong>Revisão ' + p.revisao + '</strong>' +
+        '<span style="color:var(--texto-suave); font-size:12px;">' + escaparHtml(p.criadoEm) + '</span>' +
+        '</div>' +
+        '<div style="display:flex; flex-direction:column; gap:4px;">' +
+        '<a href="' + p.comercialUrl + '" target="_blank">📄 ' + escaparHtml(p.comercialNome) + '</a>' +
+        '<a href="' + p.tecnicaUrl + '" target="_blank">📄 ' + escaparHtml(p.tecnicaNome) + '</a>' +
+        '</div></div>';
+    });
+    container.innerHTML = html;
+  }
+
+  function verificarConversaoProjeto_(orcamentoId) {
+    google.script.run
+      .withSuccessHandler(function (resultado) {
+        var container = document.getElementById('converter-projeto-conteudo');
+        if (!container) return;
+        if (resultado.existe) {
+          container.innerHTML = '<button class="botao-secundario" onclick="abrirDetalheProjeto(\'' + resultado.projetoId + '\')">Ver Projeto</button>';
+        } else {
+          container.innerHTML =
+            '<label>Responsável Técnico</label><input type="text" id="conv-projeto-responsavel">' +
+            '<label>Data de Início</label><input type="date" id="conv-projeto-data-inicio">' +
+            '<div id="conv-projeto-erro" class="mensagem-erro"></div>' +
+            '<button class="botao-primario" style="width:auto;" onclick="converterEmProjeto()">Converter em Projeto</button>';
+        }
+      })
+      .withFailureHandler(mostrarErroGeral)
+      .verificarProjetoDoOrcamento(ESTADO.token, orcamentoId);
+  }
+
+  function converterEmProjeto() {
+    var dados = {
+      responsavelTecnico: document.getElementById('conv-projeto-responsavel').value.trim(),
+      dataInicio: document.getElementById('conv-projeto-data-inicio').value
+    };
+    var erroBox = document.getElementById('conv-projeto-erro');
+    erroBox.style.display = 'none';
+
+    google.script.run
+      .withSuccessHandler(function (resultado) { abrirDetalheProjeto(resultado.id); })
+      .withFailureHandler(function (erro) {
+        erroBox.textContent = erro.message || 'Erro ao converter em projeto.';
+        erroBox.style.display = 'block';
+      })
+      .converterOrcamentoEmProjeto(ESTADO.token, ORCAMENTO_ATUAL.id, dados);
+  }
+
+  function etapaHtml_(etapa, podeEditar, podeCriar) {
+    return '<div class="cartao" id="etapa-card-' + etapa.id + '">' + etapaCorpoHtml_(etapa, podeEditar, podeCriar) + '</div>';
+  }
+
+  function etapaCorpoHtml_(etapa, podeEditar, podeCriar) {
+    var html = '<div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">' +
+      '<h3 style="margin:0;">Etapa ' + escaparHtml(etapa.numero) + ' — ' + escaparHtml(etapa.nome) + '</h3>';
+    if (podeEditar) {
+      html += '<div>' +
+        '<button class="botao-secundario" onclick="abrirEdicaoEtapa(\'' + etapa.id + '\')">Editar Etapa</button> ' +
+        '<button class="botao-perigo" onclick="confirmarRemoverEtapa(\'' + etapa.id + '\')">Remover Etapa</button>' +
+        '</div>';
+    }
+    html += '</div><div id="edicao-etapa-' + etapa.id + '" class="oculto" style="margin-top:12px;"></div>';
+
+    html += '<div style="overflow-x:auto; margin-top:14px;"><table><thead><tr>' +
+      '<th>Item</th><th>Qtde</th><th>Custo Unit.</th><th>Custo Total</th><th>BDI Aplicado</th><th>Venda Unit.</th><th>Venda Total</th>' +
+      (podeEditar ? '<th>Ações</th>' : '') +
+      '</tr></thead><tbody>';
+
+    if (etapa.itens.length === 0) {
+      html += '<tr><td colspan="8" style="text-align:center; color:var(--texto-suave);">Nenhum item nesta etapa ainda.</td></tr>';
+    }
+
+    etapa.itens.forEach(function (item) { html += itemLinhaHtml_(item, podeEditar); });
+
+    html += '</tbody><tfoot><tr style="font-weight:700;">' +
+      '<td colspan="3" style="text-align:right;">Subtotal da Etapa:</td>' +
+      '<td>' + formatarMoeda(etapa.subtotalCusto) + '</td><td></td><td></td>' +
+      '<td>' + formatarMoeda(etapa.subtotalVenda) + '</td>' + (podeEditar ? '<td></td>' : '') +
+      '</tr></tfoot></table></div>';
+
+    if (podeCriar) {
+      html += '<div style="margin-top:16px;">' +
+        '<div style="display:flex; justify-content:space-between; align-items:center;"><strong style="font-size:13px;">Adicionar item nesta etapa</strong>' +
+        '<button class="botao-secundario" onclick="abrirFormularioNovoItemCatalogo(\'' + etapa.id + '\')">+ Cadastrar novo item</button></div>' +
+        '<div style="margin-top:10px;">' + formularioAdicionarItemHtml_(etapa.id) + '</div>' +
+        '<div id="formulario-novo-item-catalogo-' + etapa.id + '" class="oculto" style="margin-top:14px;"></div>' +
+        '</div>';
+    }
+
+    return html;
+  }
+
+  function itemLinhaHtml_(item, podeEditar) {
+    var linha = '<tr id="item-row-' + item.id + '">' +
+      '<td>' + escaparHtml(item.descricao) + (item.unidade ? ' <span style="color:var(--texto-suave); font-size:11px;">(' + escaparHtml(item.unidade) + ')</span>' : '') + '</td>';
+
+    if (podeEditar) {
+      linha += '<td><input type="number" min="0" step="0.01" class="input-inline-tabela" value="' + item.quantidade + '" onchange="salvarQuantidadeInline_(\'' + item.id + '\', this.value)"></td>' +
+        '<td><input type="number" min="0" step="0.01" class="input-inline-tabela" value="' + item.custoUnitario + '" title="' +
+        (item.custoPersonalizado ? 'Custo personalizado para este item' : 'Custo do catálogo — altere para personalizar só neste orçamento') +
+        '" onchange="salvarCustoInline_(\'' + item.id + '\', this.value)">' +
+        (item.custoPersonalizado ? ' <button class="botao-secundario" style="padding:2px 6px; font-size:11px;" title="Voltar ao custo do catálogo" onclick="limparCustoInline_(\'' + item.id + '\')">↺</button>' : '') +
+        '</td>';
+    } else {
+      linha += '<td>' + item.quantidade + '</td><td>' + formatarMoeda(item.custoUnitario) + '</td>';
+    }
+
+    linha += '<td>' + formatarMoeda(item.custoTotal) + '</td>' +
+      '<td>' + formatarPercentual(item.bdi) + (item.personalizado ? ' <span title="BDI personalizado para este item" style="color:var(--laranja);">*</span>' : '') +
+      (podeEditar ? ' <button class="botao-secundario" style="padding:2px 6px; font-size:11px;" onclick="alternarEdicaoBDIInline_(\'' + item.id + '\')">Editar</button>' : '') +
+      '</td>' +
+      '<td>' + formatarMoeda(item.vendaUnitario) + '</td>' +
+      '<td><strong>' + formatarMoeda(item.vendaTotal) + '</strong></td>';
+
+    if (podeEditar) {
+      linha += '<td style="white-space:nowrap;"><button class="botao-perigo" onclick="confirmarRemoverItemOrcamento(\'' + item.id + '\')">Remover</button></td>';
+    }
+    linha += '</tr>';
+
+    if (podeEditar) {
+      linha += '<tr id="item-bdi-linha-' + item.id + '" class="oculto"><td colspan="8" style="background:var(--cinza-fundo, #f4f6f8);">' + bdiEdicaoInlineHtml_(item) + '</td></tr>';
+    }
+    return linha;
+  }
+
+  function bdiEdicaoInlineHtml_(item) {
+    return '<div style="display:flex; gap:12px; flex-wrap:wrap; align-items:flex-end; padding:10px 4px;">' +
+      '<label style="display:flex; align-items:center; gap:6px; font-weight:400; margin:0;">' +
+      '<input type="checkbox" id="bdi-personalizado-' + item.id + '" style="width:auto;"' + (item.personalizado ? ' checked' : '') +
+      ' onchange="alternarCamposBDIInline_(\'' + item.id + '\')"> BDI personalizado para este item</label>' +
+      '<div id="bdi-campos-' + item.id + '" style="display:flex; gap:10px; flex-wrap:wrap;' + (item.personalizado ? '' : ' visibility:hidden;') + '">' +
+      campoPercentual_('bdi-imposto-' + item.id, 'Imposto (%)', item.imposto / 100) +
+      campoPercentual_('bdi-taxaadm-' + item.id, 'Tx. Adm (%)', item.taxaAdministrativa / 100) +
+      campoPercentual_('bdi-taxaeng-' + item.id, 'Tx. Eng (%)', item.taxaEngenharia / 100) +
+      campoPercentual_('bdi-lucro-' + item.id, 'Lucro (%)', item.lucroEsperado / 100) +
+      '</div>' +
+      '<button class="botao-primario" style="width:auto;" onclick="salvarBDIInline_(\'' + item.id + '\')">Salvar</button>' +
+      '<button class="botao-secundario" onclick="document.getElementById(\'item-bdi-linha-' + item.id + '\').classList.add(\'oculto\')">Fechar</button>' +
+      '</div>';
+  }
+
+  // ---------- Etapas ----------
+
+  function abrirFormularioNovaEtapa() {
+    var proximoNumero = ORCAMENTO_ATUAL.etapas.length + 1;
+    var box = document.getElementById('formulario-nova-etapa');
+    box.innerHTML =
+      '<h3 style="margin-top:0;">Nova Etapa</h3>' +
+      '<div style="display:flex; gap:12px; flex-wrap:wrap;">' +
+      '<div style="width:100px;"><label>Número</label><input type="text" id="etapa-numero" value="' + proximoNumero + '"></div>' +
+      '<div style="flex:1;"><label>Nome</label><input type="text" id="etapa-nome" placeholder="Ex: Preparação, Civil, Mobilização..."></div>' +
+      '</div>' +
+      '<div id="etapa-erro" class="mensagem-erro"></div>' +
+      '<button class="botao-primario" style="width:auto;" onclick="salvarNovaEtapa()">Salvar</button> ' +
+      '<button class="botao-secundario" onclick="document.getElementById(\'formulario-nova-etapa\').classList.add(\'oculto\')">Cancelar</button>';
+    box.classList.remove('oculto');
+  }
+
+  function salvarNovaEtapa() {
+    var dados = {
+      numero: document.getElementById('etapa-numero').value.trim(),
+      nome: document.getElementById('etapa-nome').value.trim()
+    };
+    var erroBox = document.getElementById('etapa-erro');
+    erroBox.style.display = 'none';
+
+    google.script.run
+      .withSuccessHandler(function () { abrirDetalheOrcamento(ORCAMENTO_ATUAL.id); })
+      .withFailureHandler(function (erro) {
+        erroBox.textContent = erro.message || 'Erro ao criar etapa.';
+        erroBox.style.display = 'block';
+      })
+      .criarEtapa(ESTADO.token, ORCAMENTO_ATUAL.id, dados);
+  }
+
+  function abrirEdicaoEtapa(etapaId) {
+    var etapa = ORCAMENTO_ATUAL.etapas.filter(function (e) { return e.id === etapaId; })[0];
+    var box = document.getElementById('edicao-etapa-' + etapaId);
+    box.innerHTML =
+      '<div style="display:flex; gap:12px; align-items:flex-end; flex-wrap:wrap;">' +
+      '<div style="width:100px;"><label>Número</label><input type="text" id="edit-etapa-numero-' + etapaId + '" value="' + escaparHtml(etapa.numero) + '"></div>' +
+      '<div style="flex:1;"><label>Nome</label><input type="text" id="edit-etapa-nome-' + etapaId + '" value="' + escaparHtml(etapa.nome) + '"></div>' +
+      '<div><button class="botao-primario" style="width:auto;" onclick="salvarEdicaoEtapa(\'' + etapaId + '\')">Salvar</button></div>' +
+      '<div><button class="botao-secundario" onclick="document.getElementById(\'edicao-etapa-' + etapaId + '\').classList.add(\'oculto\')">Cancelar</button></div>' +
+      '</div><div id="edit-etapa-erro-' + etapaId + '" class="mensagem-erro" style="margin-top:8px;"></div>';
+    box.classList.remove('oculto');
+  }
+
+  function salvarEdicaoEtapa(etapaId) {
+    var dados = {
+      numero: document.getElementById('edit-etapa-numero-' + etapaId).value.trim(),
+      nome: document.getElementById('edit-etapa-nome-' + etapaId).value.trim()
+    };
+    var erroBox = document.getElementById('edit-etapa-erro-' + etapaId);
+    erroBox.style.display = 'none';
+
+    google.script.run
+      .withSuccessHandler(function () { abrirDetalheOrcamento(ORCAMENTO_ATUAL.id); })
+      .withFailureHandler(function (erro) {
+        erroBox.textContent = erro.message || 'Erro ao salvar etapa.';
+        erroBox.style.display = 'block';
+      })
+      .editarEtapa(ESTADO.token, etapaId, dados);
+  }
+
+  function confirmarRemoverEtapa(etapaId) {
+    var etapa = ORCAMENTO_ATUAL.etapas.filter(function (e) { return e.id === etapaId; })[0];
+    var aviso = etapa && etapa.itens.length > 0
+      ? 'Esta etapa tem ' + etapa.itens.length + ' item(ns). Remover a etapa também remove todos os itens dela. Continuar?'
+      : 'Remover esta etapa?';
+    if (!confirm(aviso)) return;
+    google.script.run
+      .withSuccessHandler(function () { abrirDetalheOrcamento(ORCAMENTO_ATUAL.id); })
+      .withFailureHandler(mostrarErroGeral)
+      .removerEtapa(ESTADO.token, etapaId);
+  }
+
+  function condicoesPropostaHtml_(orcamento, podeEditar) {
+    var desativado = podeEditar ? '' : ' disabled';
+    return '<div class="cartao">' +
+      '<h3 style="margin-top:0;">Condições da Proposta</h3>' +
+      '<label>Escopo</label>' +
+      '<div style="display:flex; gap:16px; margin-bottom:10px;">' +
+      '<label style="display:flex; align-items:center; gap:6px; font-weight:400;"><input type="radio" name="escopo-tipo" value="tabela" style="width:auto;"' +
+      (orcamento.escopoTipo === 'tabela' ? ' checked' : '') + ' onchange="alternarCampoEscopo()"' + desativado + '> Copiar tabela do orçamento (sem valores)</label>' +
+      '<label style="display:flex; align-items:center; gap:6px; font-weight:400;"><input type="radio" name="escopo-tipo" value="manual" style="width:auto;"' +
+      (orcamento.escopoTipo === 'manual' ? ' checked' : '') + ' onchange="alternarCampoEscopo()"' + desativado + '> Escrever manualmente</label>' +
+      '</div>' +
+      (podeEditar ? '<div id="escopo-toolbar" style="margin-bottom:6px; display:' + (orcamento.escopoTipo === 'manual' ? 'block' : 'none') + ';">' +
+        '<button type="button" class="botao-secundario" style="padding:4px 10px; font-size:12px; width:auto;" onclick="alternarMarcadorLinha_(\'cond-escopo-texto\')" title="Transforma a(s) linha(s) selecionada(s) em marcadores">• Marcador</button>' +
+        '</div>' : '') +
+      '<textarea id="cond-escopo-texto" rows="4" placeholder="Descreva o escopo do fornecimento..."' + desativado + '>' + escaparHtml(orcamento.escopoTexto) + '</textarea>' +
+
+      '<div style="display:flex; gap:12px; margin-top:14px; flex-wrap:wrap;">' +
+      '<div style="flex:1;"><label>Forma de Pagamento</label><input type="text" id="cond-forma-pagamento" placeholder="Ex: 30 DDL ao final do aceite" value="' + escaparHtml(orcamento.formaPagamento) + '"' + desativado + '></div>' +
+      '<div style="flex:1;"><label>Prazo de Execução</label><input type="text" id="cond-prazo-execucao" placeholder="Ex: 15 dias úteis" value="' + escaparHtml(orcamento.prazoExecucao) + '"' + desativado + '></div>' +
+      '<div style="width:160px;"><label>Validade da Proposta (dias)</label><input type="number" id="cond-validade" min="1" value="' + escaparHtml(orcamento.validadeProposta) + '"' + desativado + '></div>' +
+      '</div>' +
+
+      '<label>Exclusões</label>' +
+      '<textarea id="cond-exclusoes" rows="4" placeholder="Uma exclusão por linha. Ex: Alteração de escopo ou qualquer ação não descrita, após aceite de entrega."' + desativado + '>' + escaparHtml(orcamento.exclusoes) + '</textarea>' +
+
+      (podeEditar ? '<div id="cond-erro" class="mensagem-erro" style="margin-top:12px;"></div><button class="botao-primario" style="width:auto; margin-top:8px;" onclick="salvarCondicoesProposta()">Salvar Condições</button>' : '') +
+      '</div>';
+  }
+
+  function alternarCampoEscopo() {
+    var manual = document.querySelector('input[name="escopo-tipo"]:checked').value === 'manual';
+    var campo = document.getElementById('cond-escopo-texto');
+    campo.placeholder = manual ? 'Descreva o escopo do fornecimento...' : 'A tabela de itens do orçamento (sem valores) será usada automaticamente. Use este campo apenas se quiser adicionar observações.';
+    var toolbar = document.getElementById('escopo-toolbar');
+    if (toolbar) toolbar.style.display = manual ? 'block' : 'none';
+  }
+
+  function alternarMarcadorLinha_(textareaId) {
+    var campo = document.getElementById(textareaId);
+    var valor = campo.value;
+    var inicio = campo.selectionStart;
+    var fim = campo.selectionEnd;
+
+    var inicioLinha = valor.lastIndexOf('\n', inicio - 1) + 1;
+    var fimLinha = valor.indexOf('\n', fim);
+    if (fimLinha === -1) fimLinha = valor.length;
+
+    var bloco = valor.slice(inicioLinha, fimLinha);
+    var linhas = bloco.split('\n');
+    var todasComMarcador = linhas.every(function (l) { return l.trim() === '' || /^•\s/.test(l); });
+
+    var novasLinhas = linhas.map(function (l) {
+      if (l.trim() === '') return l;
+      if (todasComMarcador) return l.replace(/^•\s/, '');
+      return /^•\s/.test(l) ? l : '• ' + l;
+    });
+
+    var novoBloco = novasLinhas.join('\n');
+    campo.value = valor.slice(0, inicioLinha) + novoBloco + valor.slice(fimLinha);
+
+    var diferenca = novoBloco.length - bloco.length;
+    campo.focus();
+    campo.setSelectionRange(inicioLinha, fimLinha + diferenca);
+  }
+
+  function salvarCondicoesProposta() {
+    var dados = {
+      escopoTipo: document.querySelector('input[name="escopo-tipo"]:checked').value,
+      escopoTexto: document.getElementById('cond-escopo-texto').value.trim(),
+      formaPagamento: document.getElementById('cond-forma-pagamento').value.trim(),
+      prazoExecucao: document.getElementById('cond-prazo-execucao').value.trim(),
+      validadeProposta: document.getElementById('cond-validade').value.trim(),
+      exclusoes: document.getElementById('cond-exclusoes').value.trim()
+    };
+    var erroBox = document.getElementById('cond-erro');
+    erroBox.style.display = 'none';
+
+    google.script.run
+      .withSuccessHandler(function () {
+        mostrarAviso('Condições da proposta salvas.', 'sucesso');
+        ORCAMENTO_ATUAL.escopoTipo = dados.escopoTipo; ORCAMENTO_ATUAL.escopoTexto = dados.escopoTexto;
+        ORCAMENTO_ATUAL.formaPagamento = dados.formaPagamento; ORCAMENTO_ATUAL.prazoExecucao = dados.prazoExecucao;
+        ORCAMENTO_ATUAL.validadeProposta = dados.validadeProposta; ORCAMENTO_ATUAL.exclusoes = dados.exclusoes;
+      })
+      .withFailureHandler(function (erro) {
+        erroBox.textContent = erro.message || 'Erro ao salvar.';
+        erroBox.style.display = 'block';
+      })
+      .atualizarCondicoesOrcamento(ESTADO.token, ORCAMENTO_ATUAL.id, dados);
+  }
+
+  function gerarPropostasPdf() {
+    if (PROPOSTAS_GERADAS_CACHE.length > 0) {
+      var ultimaRevisao = PROPOSTAS_GERADAS_CACHE[0].revisao;
+      var confirmado = confirm(
+        'Este orçamento já tem uma proposta gerada (Revisão ' + ultimaRevisao + ', em ' + PROPOSTAS_GERADAS_CACHE[0].criadoEm + ').\n\n' +
+        'Gerar novamente vai criar a Revisão ' + (ultimaRevisao + 1) + ' com os dados atuais — a versão anterior continua salva e disponível para download.\n\n' +
+        'Deseja continuar?'
+      );
+      if (!confirmado) return;
+    }
+
+    var container = document.getElementById('gerar-propostas-resultado');
+    container.innerHTML = '<span style="color:var(--texto-suave); font-size:13px;">Gerando documentos, isso pode levar alguns segundos...</span>';
+
+    google.script.run
+      .withSuccessHandler(function (resultado) {
+        container.innerHTML =
+          '<div style="display:flex; flex-direction:column; gap:8px;">' +
+          '<a href="' + resultado.comercialUrl + '" target="_blank">📄 ' + escaparHtml(resultado.comercialNome) + '</a>' +
+          '<a href="' + resultado.tecnicaUrl + '" target="_blank">📄 ' + escaparHtml(resultado.tecnicaNome) + '</a>' +
+          '<a href="' + resultado.pastaUrl + '" target="_blank" style="color:var(--texto-suave); font-size:13px;">Abrir pasta de Propostas no Drive</a>' +
+          '</div>';
+        mostrarAviso('Proposta gerada com sucesso (Revisão ' + resultado.revisao + ').', 'sucesso');
+        carregarPropostasGeradas_(ORCAMENTO_ATUAL.id);
+      })
+      .withFailureHandler(function (erro) {
+        container.innerHTML = '<div class="mensagem-erro" style="display:block;">' + escaparHtml(erro.message || 'Erro ao gerar propostas.') + '</div>';
+      })
+      .gerarPropostas(ESTADO.token, ORCAMENTO_ATUAL.id);
+  }
+
+  function mudarStatusOrcamento(status) {
+    google.script.run
+      .withSuccessHandler(function () { abrirDetalheOrcamento(ORCAMENTO_ATUAL.id); })
+      .withFailureHandler(mostrarErroGeral)
+      .atualizarStatusOrcamento(ESTADO.token, ORCAMENTO_ATUAL.id, status);
+  }
+
+  function confirmarExcluirOrcamento_() {
+    if (!confirm('Excluir este orçamento definitivamente, junto com suas etapas, itens e propostas geradas? Só é possível se ele nunca tiver virado projeto. Se já virou projeto, marque como Arquivado em vez disso.')) return;
+    google.script.run
+      .withSuccessHandler(function () { mostrarAviso('Orçamento excluído.', 'sucesso'); renderizarModuloOrcamentos(document.getElementById('conteudo-modulo')); })
+      .withFailureHandler(mostrarErroGeral)
+      .excluirOrcamento(ESTADO.token, ORCAMENTO_ATUAL.id);
+  }
+
+  function formularioAdicionarItemHtml_(etapaId) {
+    var idBase = 'add-item-' + etapaId;
+    return '<div style="display:flex; gap:12px; flex-wrap:wrap; align-items:flex-end;">' +
+      '<div><label>Tipo</label><select id="' + idBase + '-tipo" onchange="carregarOpcoesItem(\'' + etapaId + '\')" style="width:200px;">' +
+      '<option value="composicao">Composição (Serviço)</option>' +
+      '<option value="material">Material</option>' +
+      '<option value="mao_de_obra">Mão de Obra</option>' +
+      '</select></div>' +
+      '<div style="width:280px;"><label>Item</label>' + componenteBuscaItemHtml_(idBase) + '</div>' +
+      '<div><label>Quantidade</label><input type="number" id="' + idBase + '-quantidade" min="0" step="0.01" value="1" style="width:100px;"></div>' +
+      '<div><button class="botao-primario" style="width:auto;" onclick="adicionarItemAoOrcamento(\'' + etapaId + '\')">Adicionar</button></div>' +
+      '</div><div id="' + idBase + '-erro" class="mensagem-erro" style="margin-top:10px;"></div>';
+  }
+
+  function carregarOpcoesItem(etapaId, selecionarId) {
+    var idBase = 'add-item-' + etapaId;
+    var tipo = document.getElementById(idBase + '-tipo').value;
+    carregarCacheBuscaItem(idBase, tipo, selecionarId);
+  }
+
+  function adicionarItemAoOrcamento(etapaId) {
+    var idBase = 'add-item-' + etapaId;
+    var dados = {
+      etapaId: etapaId,
+      tipoItem: document.getElementById(idBase + '-tipo').value,
+      referenciaId: document.getElementById(idBase + '-id').value,
+      quantidade: document.getElementById(idBase + '-quantidade').value
+    };
+    var erroBox = document.getElementById(idBase + '-erro');
+    erroBox.style.display = 'none';
+
+    google.script.run
+      .withSuccessHandler(function (resposta) { aplicarRespostaEdicaoItem_(resposta); mostrarAviso('Item adicionado.', 'sucesso'); })
+      .withFailureHandler(function (erro) {
+        erroBox.textContent = erro.message || 'Erro ao adicionar item.';
+        erroBox.style.display = 'block';
+      })
+      .adicionarItemOrcamento(ESTADO.token, ORCAMENTO_ATUAL.id, dados);
+  }
+
+  function abrirFormularioNovoItemCatalogo(etapaId) {
+    var box = document.getElementById('formulario-novo-item-catalogo-' + etapaId);
+    box.innerHTML =
+      '<div class="cartao" style="background:var(--cinza-fundo);">' +
+      '<h4 style="margin-top:0;">Cadastrar Novo Item</h4>' +
+      '<label>Tipo</label><select id="novoitem-tipo-' + etapaId + '"><option value="material">Material</option><option value="mao_de_obra">Mão de Obra</option></select>' +
+      '<label>Nome</label><input type="text" id="novoitem-nome-' + etapaId + '">' +
+      '<div style="display:flex; gap:12px; flex-wrap:wrap;">' +
+      '<div style="flex:1;"><label>Unidade</label><input type="text" id="novoitem-unidade-' + etapaId + '" placeholder="un, m, kg, hora..." value="un"></div>' +
+      '<div style="flex:1;"><label>Custo Unitário (R$)</label><input type="number" id="novoitem-custo-' + etapaId + '" min="0" step="0.01" value="0"></div>' +
+      '</div>' +
+      '<div id="novoitem-erro-' + etapaId + '" class="mensagem-erro"></div>' +
+      '<button class="botao-primario" style="width:auto;" onclick="salvarNovoItemCatalogo(\'' + etapaId + '\')">Salvar Item</button> ' +
+      '<button class="botao-secundario" onclick="document.getElementById(\'formulario-novo-item-catalogo-' + etapaId + '\').classList.add(\'oculto\')">Cancelar</button>' +
+      '</div>';
+    box.classList.remove('oculto');
+  }
+
+  function salvarNovoItemCatalogo(etapaId) {
+    var tipo = document.getElementById('novoitem-tipo-' + etapaId).value;
+    var dados = {
+      nome: document.getElementById('novoitem-nome-' + etapaId).value.trim(),
+      unidade: document.getElementById('novoitem-unidade-' + etapaId).value.trim(),
+      custoUnitario: document.getElementById('novoitem-custo-' + etapaId).value
+    };
+    var erroBox = document.getElementById('novoitem-erro-' + etapaId);
+    erroBox.style.display = 'none';
+
+    var proxy = google.script.run
+      .withSuccessHandler(function (resultado) {
+        document.getElementById('formulario-novo-item-catalogo-' + etapaId).classList.add('oculto');
+        document.getElementById('add-item-' + etapaId + '-tipo').value = tipo;
+        carregarOpcoesItem(etapaId, resultado.id);
+      })
+      .withFailureHandler(function (erro) {
+        erroBox.textContent = erro.message || 'Erro ao criar item.';
+        erroBox.style.display = 'block';
+      });
+
+    if (tipo === 'material') proxy.criarItemMaterial(ESTADO.token, dados);
+    else proxy.criarItemMaoDeObra(ESTADO.token, dados);
+  }
+
+  function campoPercentual_(id, rotulo, valor) {
+    return '<div style="width:150px;"><label>' + rotulo + '</label><input type="number" id="' + id + '" min="0" step="0.01" value="' + ((Number(valor) || 0) * 100).toFixed(2) + '"></div>';
+  }
+
+  function resumoBDIOrcamentoHtml_(o) {
+    return '<div class="cartao" id="orcamento-resumo-bdi">' +
+      '<h3 style="margin-top:0;">Resumo do Orçamento</h3>' +
+      '<table style="width:100%;"><tbody>' +
+      '<tr><td>Custo direto</td><td style="text-align:right;">' + formatarMoeda(o.custoTotal) + '</td></tr>' +
+      '<tr><td>Imposto</td><td style="text-align:right;">' + formatarMoeda(o.valorImposto) + '</td></tr>' +
+      '<tr><td>Taxa Administrativa</td><td style="text-align:right;">' + formatarMoeda(o.valorTaxaAdm) + '</td></tr>' +
+      '<tr><td>Taxa de Engenharia</td><td style="text-align:right;">' + formatarMoeda(o.valorTaxaEng) + '</td></tr>' +
+      '<tr><td>Lucro</td><td style="text-align:right;">' + formatarMoeda(o.valorLucro) + '</td></tr>' +
+      '<tr style="font-weight:700; font-size:16px;">' +
+      '<td style="padding-top:8px; border-top:1px solid var(--cinza-borda, #ccc);">Total Geral do Orçamento</td>' +
+      '<td style="text-align:right; padding-top:8px; border-top:1px solid var(--cinza-borda, #ccc);">' + formatarMoeda(o.vendaTotal) + '</td>' +
+      '</tr></tbody></table>' +
+      '</div>';
+  }
+
+  function aplicarRespostaEdicaoItem_(resposta) {
+    var etapa = resposta.etapa;
+    for (var i = 0; i < ORCAMENTO_ATUAL.etapas.length; i++) {
+      if (ORCAMENTO_ATUAL.etapas[i].id === etapa.id) { ORCAMENTO_ATUAL.etapas[i] = etapa; break; }
+    }
+
+    var podeEditar = ESTADO.usuario.permissoes.orcamentos.editar;
+    var podeCriar = ESTADO.usuario.permissoes.orcamentos.criar;
+
+    var card = document.getElementById('etapa-card-' + etapa.id);
+    if (card) card.innerHTML = etapaCorpoHtml_(etapa, podeEditar, podeCriar);
+    if (podeCriar) carregarOpcoesItem(etapa.id);
+
+    if (resposta.resumoBDI) {
+      ORCAMENTO_ATUAL.custoTotal = resposta.resumoBDI.custoTotal;
+      ORCAMENTO_ATUAL.valorImposto = resposta.resumoBDI.valorImposto;
+      ORCAMENTO_ATUAL.valorTaxaAdm = resposta.resumoBDI.valorTaxaAdm;
+      ORCAMENTO_ATUAL.valorTaxaEng = resposta.resumoBDI.valorTaxaEng;
+      ORCAMENTO_ATUAL.valorLucro = resposta.resumoBDI.valorLucro;
+      ORCAMENTO_ATUAL.vendaTotal = resposta.resumoBDI.vendaTotal;
+      var resumoBox = document.getElementById('orcamento-resumo-bdi');
+      if (resumoBox) resumoBox.outerHTML = resumoBDIOrcamentoHtml_(ORCAMENTO_ATUAL);
+    }
+  }
+
+  function salvarQuantidadeInline_(itemId, valor) {
+    google.script.run
+      .withSuccessHandler(aplicarRespostaEdicaoItem_)
+      .withFailureHandler(mostrarErroGeral)
+      .editarQuantidadeItemOrcamento(ESTADO.token, itemId, valor);
+  }
+
+  function salvarCustoInline_(itemId, valor) {
+    google.script.run
+      .withSuccessHandler(aplicarRespostaEdicaoItem_)
+      .withFailureHandler(mostrarErroGeral)
+      .definirCustoOverrideItemOrcamento(ESTADO.token, itemId, valor);
+  }
+
+  function limparCustoInline_(itemId) {
+    google.script.run
+      .withSuccessHandler(aplicarRespostaEdicaoItem_)
+      .withFailureHandler(mostrarErroGeral)
+      .definirCustoOverrideItemOrcamento(ESTADO.token, itemId, null);
+  }
+
+  function alternarEdicaoBDIInline_(itemId) {
+    var linha = document.getElementById('item-bdi-linha-' + itemId);
+    if (linha) linha.classList.toggle('oculto');
+  }
+
+  function alternarCamposBDIInline_(itemId) {
+    var marcado = document.getElementById('bdi-personalizado-' + itemId).checked;
+    document.getElementById('bdi-campos-' + itemId).style.visibility = marcado ? 'visible' : 'hidden';
+  }
+
+  function salvarBDIInline_(itemId) {
+    var usaPersonalizado = document.getElementById('bdi-personalizado-' + itemId).checked;
+    var bdiPersonalizado = usaPersonalizado ? {
+      imposto: document.getElementById('bdi-imposto-' + itemId).value,
+      taxaAdministrativa: document.getElementById('bdi-taxaadm-' + itemId).value,
+      taxaEngenharia: document.getElementById('bdi-taxaeng-' + itemId).value,
+      lucroEsperado: document.getElementById('bdi-lucro-' + itemId).value
+    } : null;
+
+    google.script.run
+      .withSuccessHandler(aplicarRespostaEdicaoItem_)
+      .withFailureHandler(mostrarErroGeral)
+      .definirBDIItemOrcamento(ESTADO.token, itemId, bdiPersonalizado);
+  }
+
+  function confirmarRemoverItemOrcamento(itemId) {
+    if (!confirm('Remover este item do orçamento?')) return;
+    google.script.run
+      .withSuccessHandler(aplicarRespostaEdicaoItem_)
+      .withFailureHandler(mostrarErroGeral)
+      .removerItemOrcamento(ESTADO.token, itemId);
+  }
+
+  // ---------- Catálogo: Mão de Obra / Materiais ----------
+
+  function renderizarItens(tipo) {
+    var container = document.getElementById('orc-subconteudo');
+    container.innerHTML = 'Carregando...';
+    var chamada = google.script.run
+      .withSuccessHandler(function (itens) { desenharListaItens(tipo, itens); })
+      .withFailureHandler(mostrarErroGeral);
+    if (tipo === 'material') chamada.listarItensMaterial(ESTADO.token);
+    else chamada.listarItensMaoDeObra(ESTADO.token);
+  }
+
+  function desenharListaItens(tipo, itens) {
+    ITENS_CACHE[tipo] = itens;
+    var podeCriar = ESTADO.usuario.permissoes.orcamentos.criar;
+    var podeEditar = ESTADO.usuario.permissoes.orcamentos.editar;
+    var podeExcluir = ESTADO.usuario.permissoes.orcamentos.excluir;
+
+    var html = '';
+    if (podeCriar) {
+      html += '<div class="barra-acoes"><button class="botao-primario" style="width:auto;" onclick="abrirFormularioItem(\'' + tipo + '\', null)">+ Novo ' + (tipo === 'material' ? 'Material' : 'Item de Mão de Obra') + '</button></div>';
+    }
+
+    html += '<div class="cartao"><div style="overflow-x:auto;"><table><thead><tr><th>Código</th><th>Nome</th><th>Unidade</th><th>Custo Unitário</th><th>Status</th>' +
+      (podeEditar ? '<th>Ações</th>' : '') + '</tr></thead><tbody>';
+
+    if (itens.length === 0) {
+      html += '<tr><td colspan="6" style="text-align:center; color:var(--texto-suave);">Nenhum item cadastrado ainda.</td></tr>';
+    }
+
+    itens.forEach(function (it) {
+      html += '<tr>' +
+        '<td>' + escaparHtml(it.codigo || '-') + '</td>' +
+        '<td>' + escaparHtml(it.nome) + '</td>' +
+        '<td>' + escaparHtml(it.unidade) + '</td>' +
+        '<td>' + formatarMoeda(it.custoUnitario) + '</td>' +
+        '<td><span class="selo ' + (it.ativo ? 'selo-ativo' : 'selo-inativo') + '">' + (it.ativo ? 'Ativo' : 'Inativo') + '</span></td>';
+      if (podeEditar) {
+        html += '<td style="white-space:nowrap;">' +
+          '<button class="botao-secundario" onclick="abrirFormularioItem(\'' + tipo + '\', \'' + it.id + '\')">Editar</button> ' +
+          '<button class="' + (it.ativo ? 'botao-perigo' : 'botao-primario') + '" style="width:auto;" onclick="alternarStatusItemCatalogo(\'' + tipo + '\', \'' + it.id + '\', ' + (!it.ativo) + ')">' + (it.ativo ? 'Desativar' : 'Ativar') + '</button>' +
+          (podeExcluir ? ' <button class="botao-perigo" onclick="confirmarExcluirItemCatalogo(\'' + tipo + '\', \'' + it.id + '\')">Excluir</button>' : '') +
+          '</td>';
+      }
+      html += '</tr>';
+    });
+
+    html += '</tbody></table></div></div><div id="formulario-item-catalogo" class="cartao oculto"></div>';
+    document.getElementById('orc-subconteudo').innerHTML = html;
+  }
+
+  function abrirFormularioItem(tipo, itemId) {
+    var item = itemId ? ITENS_CACHE[tipo].filter(function (i) { return i.id === itemId; })[0] : null;
+    var box = document.getElementById('formulario-item-catalogo');
+    box.innerHTML =
+      '<h3 style="margin-top:0;">' + (item ? 'Editar' : 'Novo') + ' ' + (tipo === 'material' ? 'Material' : 'Item de Mão de Obra') + '</h3>' +
+      '<label>Nome</label><input type="text" id="item-nome" value="' + (item ? escaparHtml(item.nome) : '') + '" placeholder="' + (tipo === 'mao_de_obra' ? 'Ex: Mecânico - Hora Normal' : 'Ex: Rolamento 6205') + '">' +
+      '<div style="display:flex; gap:12px; flex-wrap:wrap;">' +
+      '<div style="flex:1;"><label>Unidade</label><input type="text" id="item-unidade" value="' + (item ? escaparHtml(item.unidade) : (tipo === 'mao_de_obra' ? 'hora' : 'un')) + '"></div>' +
+      '<div style="flex:1;"><label>Custo Unitário (R$)</label><input type="number" id="item-custo" min="0" step="0.01" value="' + (item ? item.custoUnitario : 0) + '"></div>' +
+      '</div>' +
+      '<div id="item-erro" class="mensagem-erro"></div>' +
+      '<button class="botao-primario" style="width:auto;" onclick="salvarItemCatalogo(\'' + tipo + '\'' + (item ? ', \'' + item.id + '\'' : ', null') + ')">Salvar</button> ' +
+      '<button class="botao-secundario" onclick="document.getElementById(\'formulario-item-catalogo\').classList.add(\'oculto\')">Cancelar</button>';
+    box.classList.remove('oculto');
+  }
+
+  function salvarItemCatalogo(tipo, itemId) {
+    var dados = {
+      nome: document.getElementById('item-nome').value.trim(),
+      unidade: document.getElementById('item-unidade').value.trim(),
+      custoUnitario: document.getElementById('item-custo').value
+    };
+    var erroBox = document.getElementById('item-erro');
+    erroBox.style.display = 'none';
+
+    var proxy = google.script.run
+      .withSuccessHandler(function () { renderizarItens(tipo); })
+      .withFailureHandler(function (erro) { erroBox.textContent = erro.message || 'Erro ao salvar.'; erroBox.style.display = 'block'; });
+
+    if (itemId) proxy[tipo === 'material' ? 'editarItemMaterial' : 'editarItemMaoDeObra'](ESTADO.token, itemId, dados);
+    else proxy[tipo === 'material' ? 'criarItemMaterial' : 'criarItemMaoDeObra'](ESTADO.token, dados);
+  }
+
+  function alternarStatusItemCatalogo(tipo, itemId, ativo) {
+    google.script.run
+      .withSuccessHandler(function () { renderizarItens(tipo); })
+      .withFailureHandler(mostrarErroGeral)
+      [tipo === 'material' ? 'alternarStatusItemMaterial' : 'alternarStatusItemMaoDeObra'](ESTADO.token, itemId, ativo);
+  }
+
+  function confirmarExcluirItemCatalogo(tipo, itemId) {
+    if (!confirm('Excluir este item definitivamente? Só é possível se ele nunca tiver sido usado em um orçamento ou composição.')) return;
+    google.script.run
+      .withSuccessHandler(function () { mostrarAviso('Item excluído.', 'sucesso'); renderizarItens(tipo); })
+      .withFailureHandler(mostrarErroGeral)
+      [tipo === 'material' ? 'excluirItemMaterial' : 'excluirItemMaoDeObra'](ESTADO.token, itemId);
+  }
+
+  // ---------- Composições ----------
+
+  function renderizarComposicoes() {
+    var container = document.getElementById('orc-subconteudo');
+    container.innerHTML = 'Carregando...';
+    google.script.run
+      .withSuccessHandler(function (composicoes) { desenharListaComposicoes(composicoes); })
+      .withFailureHandler(mostrarErroGeral)
+      .listarComposicoes(ESTADO.token);
+  }
+
+  function desenharListaComposicoes(composicoes) {
+    var podeCriar = ESTADO.usuario.permissoes.orcamentos.criar;
+    var html = '';
+    if (podeCriar) {
+      html += '<div class="barra-acoes"><button class="botao-primario" style="width:auto;" onclick="abrirFormularioNovaComposicao()">+ Nova Composição</button></div>';
+    }
+    html += '<div class="cartao"><div style="overflow-x:auto;"><table><thead><tr><th>Código</th><th>Nome</th><th>Unidade</th><th>Custo Calculado</th><th>Ações</th></tr></thead><tbody>';
+    if (composicoes.length === 0) {
+      html += '<tr><td colspan="5" style="text-align:center; color:var(--texto-suave);">Nenhuma composição cadastrada ainda.</td></tr>';
+    }
+    composicoes.forEach(function (c) {
+      html += '<tr>' +
+        '<td>' + escaparHtml(c.codigo || '-') + '</td>' +
+        '<td>' + escaparHtml(c.nome) + '</td>' +
+        '<td>' + escaparHtml(c.unidade) + '</td>' +
+        '<td>' + formatarMoeda(c.custoUnitario) + '</td>' +
+        '<td><button class="botao-secundario" onclick="abrirDetalheComposicao(\'' + c.id + '\')">Ver / Editar</button></td>' +
+        '</tr>';
+    });
+    html += '</tbody></table></div></div><div id="formulario-composicao" class="cartao oculto"></div>';
+    document.getElementById('orc-subconteudo').innerHTML = html;
+  }
+
+  function abrirFormularioNovaComposicao() {
+    var box = document.getElementById('formulario-composicao');
+    box.innerHTML =
+      '<h3 style="margin-top:0;">Nova Composição</h3>' +
+      '<label>Nome do Serviço</label><input type="text" id="comp-nome" placeholder="Ex: Troca de rolamento de motor">' +
+      '<label>Descrição</label><input type="text" id="comp-descricao">' +
+      '<label>Unidade</label><input type="text" id="comp-unidade" value="un">' +
+      '<div id="comp-erro" class="mensagem-erro"></div>' +
+      '<button class="botao-primario" style="width:auto;" onclick="salvarNovaComposicao()">Criar e adicionar itens</button> ' +
+      '<button class="botao-secundario" onclick="document.getElementById(\'formulario-composicao\').classList.add(\'oculto\')">Cancelar</button>';
+    box.classList.remove('oculto');
+  }
+
+  function salvarNovaComposicao() {
+    var dados = {
+      nome: document.getElementById('comp-nome').value.trim(),
+      descricao: document.getElementById('comp-descricao').value.trim(),
+      unidade: document.getElementById('comp-unidade').value.trim()
+    };
+    var erroBox = document.getElementById('comp-erro');
+    erroBox.style.display = 'none';
+
+    google.script.run
+      .withSuccessHandler(function (resultado) { abrirDetalheComposicao(resultado.id); })
+      .withFailureHandler(function (erro) { erroBox.textContent = erro.message || 'Erro ao criar.'; erroBox.style.display = 'block'; })
+      .criarComposicao(ESTADO.token, dados);
+  }
+
+  function abrirDetalheComposicao(composicaoId) {
+    var container = document.getElementById('orc-subconteudo');
+    container.innerHTML = 'Carregando...';
+    google.script.run
+      .withSuccessHandler(function (composicao) { desenharDetalheComposicao(composicao); })
+      .withFailureHandler(mostrarErroGeral)
+      .obterComposicao(ESTADO.token, composicaoId);
+  }
+
+  function desenharDetalheComposicao(composicao) {
+    COMPOSICAO_ATUAL = composicao;
+    var podeEditar = ESTADO.usuario.permissoes.orcamentos.editar;
+    var podeCriar = ESTADO.usuario.permissoes.orcamentos.criar;
+
+    var html = '<div class="barra-acoes" style="justify-content:flex-start;">' +
+      '<button class="botao-secundario" onclick="renderizarComposicoes()">&larr; Voltar</button></div>';
+
+    html += '<div class="cartao"><h3 style="margin-top:0;">' + escaparHtml(composicao.nome) + '</h3>' +
+      '<p style="color:var(--texto-suave); margin-top:-8px;">' + escaparHtml(composicao.descricao || '') + '</p>' +
+      '<p><strong>Unidade:</strong> ' + escaparHtml(composicao.unidade) + ' &nbsp;|&nbsp; <strong>Custo Unitário Calculado:</strong> ' + formatarMoeda(composicao.custoUnitario) + '</p>' +
+      '</div>';
+
+    html += '<div class="cartao"><h3 style="margin-top:0;">Itens da Composição</h3>';
+    html += '<div style="overflow-x:auto;"><table><thead><tr><th>Item</th><th>Tipo</th><th>Qtde</th><th>Custo Unit.</th><th>Custo Total</th>' + (podeEditar ? '<th>Ações</th>' : '') + '</tr></thead><tbody>';
+
+    if (composicao.subitens.length === 0) {
+      html += '<tr><td colspan="6" style="text-align:center; color:var(--texto-suave);">Nenhum item adicionado ainda.</td></tr>';
+    }
+    composicao.subitens.forEach(function (s) {
+      html += '<tr>' +
+        '<td>' + escaparHtml(s.nomeItem) + '</td>' +
+        '<td>' + (s.tipoItem === 'material' ? 'Material' : 'Mão de Obra') + '</td>' +
+        '<td>' + s.quantidade + ' ' + escaparHtml(s.unidade) + '</td>' +
+        '<td>' + formatarMoeda(s.custoUnitario) + '</td>' +
+        '<td>' + formatarMoeda(s.custoTotal) + '</td>';
+      if (podeEditar) {
+        html += '<td><button class="botao-perigo" onclick="confirmarRemoverSubitemComposicao(\'' + s.id + '\')">Remover</button></td>';
+      }
+      html += '</tr>';
+    });
+    html += '</tbody></table></div>';
+
+    if (podeCriar) {
+      html += '<div style="margin-top:16px; display:flex; gap:12px; flex-wrap:wrap; align-items:flex-end;">' +
+        '<div><label>Tipo</label><select id="subitem-tipo" onchange="carregarOpcoesSubitem()" style="width:160px;"><option value="material">Material</option><option value="mao_de_obra">Mão de Obra</option></select></div>' +
+        '<div style="width:260px;"><label>Item</label>' + componenteBuscaItemHtml_('subitem') + '</div>' +
+        '<div><label>Quantidade</label><input type="number" id="subitem-quantidade" min="0" step="0.01" value="1" style="width:100px;"></div>' +
+        '<div><button class="botao-primario" style="width:auto;" onclick="adicionarSubitem()">Adicionar</button></div>' +
+        '<div><button class="botao-secundario" onclick="abrirFormularioNovoItemCatalogoComposicao()">+ Cadastrar novo item</button></div>' +
+        '</div><div id="subitem-erro" class="mensagem-erro" style="margin-top:10px;"></div>' +
+        '<div id="formulario-novo-item-catalogo-comp" class="oculto" style="margin-top:14px;"></div>';
+    }
+
+    html += '</div>';
+    document.getElementById('orc-subconteudo').innerHTML = html;
+    if (podeCriar) carregarOpcoesSubitem();
+  }
+
+  function carregarOpcoesSubitem(selecionarId) {
+    var tipo = document.getElementById('subitem-tipo').value;
+    carregarCacheBuscaItem('subitem', tipo, selecionarId);
+  }
+
+  function adicionarSubitem() {
+    var dados = {
+      tipoItem: document.getElementById('subitem-tipo').value,
+      itemId: document.getElementById('subitem-id').value,
+      quantidade: document.getElementById('subitem-quantidade').value
+    };
+    var erroBox = document.getElementById('subitem-erro');
+    erroBox.style.display = 'none';
+
+    google.script.run
+      .withSuccessHandler(function () { abrirDetalheComposicao(COMPOSICAO_ATUAL.id); })
+      .withFailureHandler(function (erro) { erroBox.textContent = erro.message || 'Erro ao adicionar.'; erroBox.style.display = 'block'; })
+      .adicionarSubitemComposicao(ESTADO.token, COMPOSICAO_ATUAL.id, dados);
+  }
+
+  function confirmarRemoverSubitemComposicao(subitemId) {
+    if (!confirm('Remover este item da composição?')) return;
+    google.script.run
+      .withSuccessHandler(function () { abrirDetalheComposicao(COMPOSICAO_ATUAL.id); })
+      .withFailureHandler(mostrarErroGeral)
+      .removerSubitemComposicao(ESTADO.token, subitemId);
+  }
+
+  function abrirFormularioNovoItemCatalogoComposicao() {
+    var box = document.getElementById('formulario-novo-item-catalogo-comp');
+    box.innerHTML =
+      '<div class="cartao" style="background:var(--cinza-fundo);">' +
+      '<h4 style="margin-top:0;">Cadastrar Novo Item</h4>' +
+      '<label>Tipo</label><select id="novoitemcomp-tipo"><option value="material">Material</option><option value="mao_de_obra">Mão de Obra</option></select>' +
+      '<label>Nome</label><input type="text" id="novoitemcomp-nome">' +
+      '<div style="display:flex; gap:12px; flex-wrap:wrap;">' +
+      '<div style="flex:1;"><label>Unidade</label><input type="text" id="novoitemcomp-unidade" value="un"></div>' +
+      '<div style="flex:1;"><label>Custo Unitário (R$)</label><input type="number" id="novoitemcomp-custo" min="0" step="0.01" value="0"></div>' +
+      '</div>' +
+      '<div id="novoitemcomp-erro" class="mensagem-erro"></div>' +
+      '<button class="botao-primario" style="width:auto;" onclick="salvarNovoItemCatalogoComposicao()">Salvar Item</button> ' +
+      '<button class="botao-secundario" onclick="document.getElementById(\'formulario-novo-item-catalogo-comp\').classList.add(\'oculto\')">Cancelar</button>' +
+      '</div>';
+    box.classList.remove('oculto');
+  }
+
+  function salvarNovoItemCatalogoComposicao() {
+    var tipo = document.getElementById('novoitemcomp-tipo').value;
+    var dados = {
+      nome: document.getElementById('novoitemcomp-nome').value.trim(),
+      unidade: document.getElementById('novoitemcomp-unidade').value.trim(),
+      custoUnitario: document.getElementById('novoitemcomp-custo').value
+    };
+    var erroBox = document.getElementById('novoitemcomp-erro');
+    erroBox.style.display = 'none';
+
+    var proxy = google.script.run
+      .withSuccessHandler(function (resultado) {
+        document.getElementById('formulario-novo-item-catalogo-comp').classList.add('oculto');
+        document.getElementById('subitem-tipo').value = tipo;
+        carregarOpcoesSubitem(resultado.id);
+      })
+      .withFailureHandler(function (erro) { erroBox.textContent = erro.message || 'Erro ao criar item.'; erroBox.style.display = 'block'; });
+
+    if (tipo === 'material') proxy.criarItemMaterial(ESTADO.token, dados);
+    else proxy.criarItemMaoDeObra(ESTADO.token, dados);
+  }
+
+  // ---------- BDI Padrão ----------
+
+  function renderizarBDIPadrao() {
+    var container = document.getElementById('orc-subconteudo');
+    container.innerHTML = 'Carregando...';
+    google.script.run
+      .withSuccessHandler(function (config) { desenharBDIPadrao(config); })
+      .withFailureHandler(mostrarErroGeral)
+      .obterConfigBDI(ESTADO.token);
+  }
+
+  function calcularBDIPreview_(imposto, taxaAdm, taxaEng, lucro) {
+    var soma = ((Number(imposto) || 0) + (Number(taxaAdm) || 0) + (Number(taxaEng) || 0) + (Number(lucro) || 0)) / 100;
+    var denominador = 1 - soma;
+    if (denominador <= 0) return 0;
+    return (1 / denominador) - 1;
+  }
+
+  function desenharBDIPadrao(config) {
+    var podeEditar = ESTADO.usuario.permissoes.orcamentos.editar;
+    var bdiCalculado = calcularBDIPreview_(config.imposto, config.taxaAdministrativa, config.taxaEngenharia, config.lucroEsperado);
+
+    var html = '<div class="cartao" style="max-width:520px;">' +
+      '<h3 style="margin-top:0;">BDI Padrão (% sobre o Faturamento)</h3>' +
+      '<p style="color:var(--texto-suave); font-size:13px;">Cada percentual é calculado sobre o valor final de venda, não sobre o custo. Ex: Imposto 18% + Adm 10% + Lucro 15% = 43% do faturamento — o restante (57%) cobre o custo direto. Esses valores são o padrão para todos os itens; cada linha do orçamento pode sobrescrevê-los.</p>' +
+      '<div style="display:flex; gap:12px; flex-wrap:wrap;">' +
+      '<div style="flex:1;"><label>Imposto (%)</label><input type="number" id="bdi-imposto" min="0" step="0.01" value="' + config.imposto.toFixed(2) + '"' + (podeEditar ? '' : ' disabled') + '></div>' +
+      '<div style="flex:1;"><label>Taxa Administrativa (%)</label><input type="number" id="bdi-taxaadm" min="0" step="0.01" value="' + config.taxaAdministrativa.toFixed(2) + '"' + (podeEditar ? '' : ' disabled') + '></div>' +
+      '</div>' +
+      '<div style="display:flex; gap:12px; flex-wrap:wrap;">' +
+      '<div style="flex:1;"><label>Taxa de Engenharia (%)</label><input type="number" id="bdi-taxaeng" min="0" step="0.01" value="' + config.taxaEngenharia.toFixed(2) + '"' + (podeEditar ? '' : ' disabled') + '></div>' +
+      '<div style="flex:1;"><label>Lucro Esperado (%)</label><input type="number" id="bdi-lucro" min="0" step="0.01" value="' + config.lucroEsperado.toFixed(2) + '"' + (podeEditar ? '' : ' disabled') + '></div>' +
+      '</div>' +
+      '<p style="margin-top:12px;"><strong>BDI resultante:</strong> <span id="bdi-resultado">' + formatarPercentual(bdiCalculado) + '</span></p>' +
+      (podeEditar ? '<div id="bdi-erro" class="mensagem-erro"></div><button class="botao-primario" style="width:auto;" onclick="salvarBDIPadrao()">Salvar</button>' : '') +
+      '</div>' +
+      simulacaoBDIHtml_(config.imposto, config.taxaAdministrativa, config.taxaEngenharia, config.lucroEsperado);
+
+    document.getElementById('orc-subconteudo').innerHTML = html;
+
+    if (podeEditar) {
+      ['bdi-imposto', 'bdi-taxaadm', 'bdi-taxaeng', 'bdi-lucro'].forEach(function (id) {
+        document.getElementById(id).addEventListener('input', atualizarPreviewBDI);
+      });
+    }
+  }
+
+  var CUSTO_SIMULACAO_BDI = 100;
+
+  function simulacaoBDIHtml_(imposto, taxaAdm, taxaEng, lucro) {
+    imposto = Number(imposto) || 0;
+    taxaAdm = Number(taxaAdm) || 0;
+    taxaEng = Number(taxaEng) || 0;
+    lucro = Number(lucro) || 0;
+
+    var bdi = calcularBDIPreview_(imposto, taxaAdm, taxaEng, lucro);
+    var venda = CUSTO_SIMULACAO_BDI * (1 + bdi);
+    var valorImposto = venda * imposto / 100;
+    var valorTaxaAdm = venda * taxaAdm / 100;
+    var valorTaxaEng = venda * taxaEng / 100;
+    var valorLucro = venda * lucro / 100;
+
+    return '<div class="cartao" id="bdi-simulacao" style="max-width:520px;">' +
+      '<h3 style="margin-top:0;">Simulação (custo de ' + formatarMoeda(CUSTO_SIMULACAO_BDI) + ')</h3>' +
+      '<table style="width:100%;"><tbody>' +
+      '<tr><td>Custo</td><td style="text-align:right;">' + formatarMoeda(CUSTO_SIMULACAO_BDI) + '</td></tr>' +
+      '<tr><td>Imposto</td><td style="text-align:right;">' + formatarMoeda(valorImposto) + '</td></tr>' +
+      '<tr><td>Taxa Administrativa</td><td style="text-align:right;">' + formatarMoeda(valorTaxaAdm) + '</td></tr>' +
+      '<tr><td>Taxa de Engenharia</td><td style="text-align:right;">' + formatarMoeda(valorTaxaEng) + '</td></tr>' +
+      '<tr><td>Lucro</td><td style="text-align:right;">' + formatarMoeda(valorLucro) + '</td></tr>' +
+      '<tr style="font-weight:700; font-size:16px;">' +
+      '<td style="padding-top:8px; border-top:1px solid var(--cinza-borda, #ccc);">Preço de Venda</td>' +
+      '<td style="text-align:right; padding-top:8px; border-top:1px solid var(--cinza-borda, #ccc);">' + formatarMoeda(venda) + '</td>' +
+      '</tr></tbody></table>' +
+      '</div>';
+  }
+
+  function atualizarPreviewBDI() {
+    var imposto = document.getElementById('bdi-imposto').value;
+    var taxaAdm = document.getElementById('bdi-taxaadm').value;
+    var taxaEng = document.getElementById('bdi-taxaeng').value;
+    var lucro = document.getElementById('bdi-lucro').value;
+
+    var bdi = calcularBDIPreview_(imposto, taxaAdm, taxaEng, lucro);
+    document.getElementById('bdi-resultado').textContent = formatarPercentual(bdi);
+
+    var simulacaoBox = document.getElementById('bdi-simulacao');
+    if (simulacaoBox) simulacaoBox.outerHTML = simulacaoBDIHtml_(imposto, taxaAdm, taxaEng, lucro);
+  }
+
+  function salvarBDIPadrao() {
+    var dados = {
+      imposto: document.getElementById('bdi-imposto').value,
+      taxaAdministrativa: document.getElementById('bdi-taxaadm').value,
+      taxaEngenharia: document.getElementById('bdi-taxaeng').value,
+      lucroEsperado: document.getElementById('bdi-lucro').value
+    };
+    var erroBox = document.getElementById('bdi-erro');
+    erroBox.style.display = 'none';
+
+    google.script.run
+      .withSuccessHandler(function () { renderizarBDIPadrao(); })
+      .withFailureHandler(function (erro) { erroBox.textContent = erro.message || 'Erro ao salvar.'; erroBox.style.display = 'block'; })
+      .salvarConfigBDI(ESTADO.token, dados);
+  }
+  /* ---------- Tabela de HH por função (cartão dentro do orçamento) ---------- */
+
+  var HH_DADOS = null;
+  var HH_ORC_ID = null;
+
+  function hhMoeda_(n) {
+    return (Number(n) || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+  }
+
+  function hhCartaoHtml_() {
+    return '<div class="cartao" id="hh-cartao"><details id="hh-detalhes" ontoggle="abrirTabelaHh_(this)">' +
+      '<summary style="cursor:pointer; font-weight:600;">Tabela de HH por função (custo, BDI e horas extras)</summary>' +
+      '<div id="hh-corpo" style="margin-top:12px;"></div></details></div>';
+  }
+
+  function abrirTabelaHh_(detalhes) {
+    if (!detalhes.open) return;
+    if (HH_DADOS && HH_ORC_ID === ORCAMENTO_ATUAL.id) return;
+    carregarTabelaHh_();
+  }
+
+  function carregarTabelaHh_() {
+    var corpo = document.getElementById('hh-corpo');
+    corpo.innerHTML = '<span style="color:var(--texto-suave); font-size:13px;">Carregando tabela de HH...</span>';
+    google.script.run
+      .withSuccessHandler(function (dados) {
+        HH_DADOS = dados;
+        HH_ORC_ID = ORCAMENTO_ATUAL.id;
+        desenharTabelaHh_();
+      })
+      .withFailureHandler(function (erro) {
+        corpo.innerHTML = '<div class="mensagem-erro" style="display:block;">' + escaparHtml(erro.message || 'Erro ao carregar a tabela de HH.') + '</div>';
+      })
+      .obterTabelaHhOrcamento(ESTADO.token, ORCAMENTO_ATUAL.id);
+  }
+
+  function desenharTabelaHh_() {
+    var podeEditar = ESTADO.usuario.permissoes.orcamentos.editar;
+    var d = HH_DADOS;
+    var corpo = document.getElementById('hh-corpo');
+    var estiloInput = 'width:92px; margin:0; padding:4px 6px;';
+    var desab = podeEditar ? '' : ' disabled';
+    var html = '<p style="color:var(--texto-suave); font-size:13px; margin-top:0;">Preço de venda por hora de cada função do catálogo de Mão de Obra (custo/hora + BDI). ' +
+      'O nome, o custo e o BDI podem ser alterados só para este orçamento; deixe o campo vazio para voltar ao valor padrão. ' +
+      'BDI padrão: <strong>' + d.bdiPadrao.toLocaleString('pt-BR') + '%</strong> (Configurações de BDI). ' +
+      'Extra ' + d.percentualExtra50 + '%, extra ' + d.percentualExtra100 + '% e noturno (+' + d.percentualNoturno + '%) seguem as Configurações de Horas Extras do RH.</p>';
+
+    html += '<div style="overflow-x:auto;"><table style="width:100%;"><thead><tr>' +
+      '<th>Incluir</th><th>Função (nome na proposta)</th><th>Custo/h cadastrado</th><th>Custo/h usado</th><th>BDI %</th>' +
+      '<th>HH Normal</th><th>HH Extra ' + d.percentualExtra50 + '%</th><th>HH Extra ' + d.percentualExtra100 + '%</th><th>HH Noturno</th></tr></thead><tbody>';
+
+    d.linhas.forEach(function (l) {
+      var id = escaparHtml(String(l.itemId));
+      html += '<tr id="hh-linha-' + id + '">' +
+        '<td style="text-align:center;"><input type="checkbox" style="margin:0; width:auto;"' + (l.incluir ? ' checked' : '') + desab +
+        ' onchange="salvarCampoHh_(\'' + id + '\', \'incluir\', this.checked)"></td>' +
+        '<td><input type="text" style="margin:0; padding:4px 6px; min-width:180px;" value="' + escaparHtml(l.nome) + '" data-padrao="' + escaparHtml(l.nomePadrao) + '"' + desab +
+        ' onchange="salvarCampoHh_(\'' + id + '\', \'nome\', this.value)"></td>' +
+        '<td>' + hhMoeda_(l.custoCadastrado) + '</td>' +
+        '<td><input type="number" step="0.01" min="0" style="' + estiloInput + '" value="' + (l.custoOverride !== null ? l.custoOverride : '') + '" placeholder="' + l.custoCadastrado.toFixed(2) + '"' + desab +
+        ' onchange="salvarCampoHh_(\'' + id + '\', \'custo\', this.value)"></td>' +
+        '<td><input type="number" step="0.01" min="0" style="' + estiloInput + '" value="' + (l.bdiOverride !== null ? l.bdiOverride : '') + '" placeholder="' + d.bdiPadrao.toFixed(2) + '"' + desab +
+        ' onchange="salvarCampoHh_(\'' + id + '\', \'bdi\', this.value)"></td>' +
+        '<td class="hh-normal"><strong>' + hhMoeda_(l.normal) + '</strong></td>' +
+        '<td class="hh-extra50">' + hhMoeda_(l.extra50) + '</td>' +
+        '<td class="hh-extra100">' + hhMoeda_(l.extra100) + '</td>' +
+        '<td class="hh-noturno">' + hhMoeda_(l.noturno) + '</td></tr>';
+    });
+    if (d.linhas.length === 0) html += '<tr><td colspan="9">Nenhuma função por hora ativa no catálogo de Mão de Obra.</td></tr>';
+    html += '</tbody></table></div>';
+
+    if (podeEditar) {
+      html += '<div style="margin-top:12px; display:flex; gap:8px; flex-wrap:wrap; align-items:center;">' +
+        '<button class="botao-primario" style="width:auto;" onclick="gerarPdfHh_()">Gerar PDF da Tabela de HH</button>' +
+        '<button class="botao-secundario" onclick="carregarTabelaHh_()">Atualizar custos</button></div>';
+    }
+    html += '<div id="hh-resultado" style="margin-top:12px;"></div>';
+    corpo.innerHTML = html;
+  }
+
+  function salvarCampoHh_(itemId, campo, valor) {
+    var campos = {};
+    if (campo === 'incluir') {
+      campos.incluir = !!valor;
+    } else if (campo === 'nome') {
+      var linhaAtual = HH_DADOS.linhas.filter(function (x) { return String(x.itemId) === String(itemId); })[0];
+      var texto = String(valor || '').trim();
+      campos.nome = (texto === '' || (linhaAtual && texto === linhaAtual.nomePadrao)) ? null : texto;
+    } else {
+      campos[campo] = (valor === '' || valor === null) ? null : Number(valor);
+    }
+    google.script.run
+      .withSuccessHandler(function (dados) {
+        HH_DADOS = dados;
+        var l = dados.linhas.filter(function (x) { return String(x.itemId) === String(itemId); })[0];
+        var tr = document.getElementById('hh-linha-' + itemId);
+        if (!l || !tr) return;
+        tr.querySelector('.hh-normal').innerHTML = '<strong>' + hhMoeda_(l.normal) + '</strong>';
+        tr.querySelector('.hh-extra50').textContent = hhMoeda_(l.extra50);
+        tr.querySelector('.hh-extra100').textContent = hhMoeda_(l.extra100);
+        tr.querySelector('.hh-noturno').textContent = hhMoeda_(l.noturno);
+        if (campo === 'nome') tr.querySelector('input[type=text]').value = l.nome;
+      })
+      .withFailureHandler(function (erro) {
+        mostrarAviso(erro.message || 'Erro ao salvar a tabela de HH.', 'erro');
+        carregarTabelaHh_();
+      })
+      .salvarLinhaHhOrcamento(ESTADO.token, ORCAMENTO_ATUAL.id, itemId, campos);
+  }
+
+  function gerarPdfHh_() {
+    var res = document.getElementById('hh-resultado');
+    res.innerHTML = '<span style="color:var(--texto-suave); font-size:13px;">Gerando PDF, isso pode levar alguns segundos...</span>';
+    google.script.run
+      .withSuccessHandler(function (r) {
+        res.innerHTML = '<div style="display:flex; flex-direction:column; gap:8px;">' +
+          '<a href="' + r.url + '" target="_blank">📄 ' + escaparHtml(r.nome) + '</a>' +
+          '<a href="' + r.pastaUrl + '" target="_blank" style="color:var(--texto-suave); font-size:13px;">Abrir pasta de Propostas no Drive</a></div>';
+        mostrarAviso('Tabela de HH gerada com sucesso.', 'sucesso');
+      })
+      .withFailureHandler(function (erro) {
+        res.innerHTML = '<div class="mensagem-erro" style="display:block;">' + escaparHtml(erro.message || 'Erro ao gerar a tabela de HH.') + '</div>';
+      })
+      .gerarTabelaHhPdf(ESTADO.token, ORCAMENTO_ATUAL.id);
+  }
+
+  /* ---------- Tabela HH: premissas, composição de custo por função e HH do orçamento ---------- */
+
+  var THH_DADOS = null;
+  var HHI_DADOS = null;
+  var HHI_ORC_ID = null;
+
+  function thhPct_(f) {
+    return ((Number(f) || 0) * 100).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + '%';
+  }
+
+  function thhLerNumero_(id) {
+    var el = document.getElementById(id);
+    return el ? (Number(String(el.value).replace(',', '.')) || 0) : 0;
+  }
+
+  function renderizarTabelaHhConfig() {
+    var container = document.getElementById('orc-subconteudo');
+    container.innerHTML = 'Carregando...';
+    google.script.run
+      .withSuccessHandler(function (dados) { THH_DADOS = dados; desenharTabelaHhConfig_(); })
+      .withFailureHandler(mostrarErroGeral)
+      .listarTabelaHh(ESTADO.token);
+  }
+
+  function thhComposicaoCols_(f, p, fundoCalc) {
+    var c = f.custo;
+    if (!c || !(c.precoVendaHora > 0)) return '<td style="' + fundoCalc + '"></td><td style="' + fundoCalc + '"></td><td style="' + fundoCalc + '"></td><td style="' + fundoCalc + '"></td>';
+    var preco = c.precoVendaHora;
+    var itens = [
+      { v: c.custoTotalHora, forte: true },
+      { v: c.custoTotalHora * p.despAdm },
+      { v: preco * p.impostos },
+      { v: preco * p.lucro }
+    ];
+    var out = '';
+    itens.forEach(function (i) {
+      out += '<td style="' + fundoCalc + ' white-space:nowrap;"><div' + (i.forte ? ' style="font-weight:600;"' : '') + '>' + thhPct_(i.v / preco) + '</div>' +
+        '<div style="font-size:11px; color:var(--texto-suave);">' + hhMoeda_(i.v) + '</div></td>';
+    });
+    return out;
+  }
+
+  function desenharTabelaHhConfig_() {
+    var podeEditar = ESTADO.usuario.permissoes.orcamentos.editar;
+    var desab = podeEditar ? '' : ' disabled';
+    var p = THH_DADOS.premissas;
+    var fundoEntrada = 'background:rgba(255,200,0,.14);';
+    var fundoCalc = 'background:rgba(128,128,128,.14);';
+    function campoPct(chave, valor) {
+      return '<input type="number" step="0.01" min="0" max="100" id="thh-p-' + chave + '" value="' + Number((valor * 100).toFixed(4)) + '" style="width:90px; margin:0; ' + fundoEntrada + '" oninput="thhRecalcPreview_()"' + desab + '>';
+    }
+
+    var html = '<div class="cartao" style="max-width:760px;">' +
+      '<h3 style="margin-top:0;">Premissas da Tabela HH</h3>' +
+      '<p style="color:var(--texto-suave); font-size:13px;">Valem para todas as funções da Tabela HH (não alteram o BDI Padrão nem os encargos do RH). Campos amarelos você preenche; cinzas são calculados.</p>' +
+      '<div style="display:flex; gap:12px; flex-wrap:wrap;">' +
+      '<div><label>Horas por dia</label><input type="number" min="1" max="24" step="0.5" id="thh-p-HORAS_DIA" value="' + p.horasDia + '" style="width:110px; ' + fundoEntrada + '" oninput="thhRecalcPreview_()"' + desab + '></div>' +
+      '<div><label>Dias por mês</label><input type="number" min="1" max="31" step="1" id="thh-p-DIAS_MES" value="' + p.diasMes + '" style="width:110px; ' + fundoEntrada + '" oninput="thhRecalcPreview_()"' + desab + '></div>' +
+      '<div><label>Horas por mês</label><div id="thh-calc-horasmes" style="padding:8px 12px; ' + fundoCalc + '">' + p.horasMes.toLocaleString('pt-BR') + '</div></div>' +
+      '<div><label>Horas por ano</label><div id="thh-calc-horasano" style="padding:8px 12px; ' + fundoCalc + '">' + p.horasAno.toLocaleString('pt-BR') + '</div></div>' +
+      '</div>' +
+      '<div style="display:flex; gap:12px; flex-wrap:wrap; margin-top:8px;">' +
+      '<div><label>Despesas administrativas (% sobre o custo)</label>' + campoPct('DESP_ADM', p.despAdm) + '</div>' +
+      '<div><label>Impostos (% sobre o preço)</label>' + campoPct('IMPOSTOS', p.impostos) + '</div>' +
+      '<div><label>Lucro (% sobre o preço)</label>' + campoPct('LUCRO', p.lucro) + '</div>' +
+      '</div>' +
+      '<h4 style="margin-bottom:6px;">Encargos trabalhistas (% sobre o salário)</h4>' +
+      '<p style="color:var(--texto-suave); font-size:13px; margin-top:0;"><strong>Simples Nacional (Anexo III):</strong> zere INSS patronal, RAT/SAT e Terceiros.</p>' +
+      '<table style="width:100%;"><thead><tr><th>Grupo</th><th>Encargo</th><th>%</th></tr></thead><tbody>';
+    p.encargos.forEach(function (e) {
+      html += '<tr><td>' + escaparHtml(e.grupo) + '</td><td>' + escaparHtml(e.descricao) + '</td><td>' +
+        (e.calculado ? '<div id="thh-enc-D" style="padding:6px 10px; ' + fundoCalc + '">' + thhPct_(e.valor) + '</div>' : campoPct(e.chave, e.valor)) + '</td></tr>';
+    });
+    html += '<tr><td colspan="2"><strong>TOTAL DE ENCARGOS</strong></td><td><div id="thh-enc-total" style="padding:6px 10px; font-weight:600; ' + fundoCalc + '">' + thhPct_(p.totalEncargos) + '</div></td></tr>' +
+      '</tbody></table>';
+    if (podeEditar) html += '<div style="margin-top:12px;"><button class="botao-primario" style="width:auto;" onclick="salvarPremissasHh_()">Salvar premissas</button></div>';
+    html += '</div>';
+
+    html += '<div class="cartao" style="margin-top:16px;"><h3 style="margin-top:0;">Funções: composição de custo por hora</h3>' +
+      '<p style="color:var(--texto-suave); font-size:13px;">Preencha os campos amarelos; o restante é calculado: encargos = salário/h × total de encargos; refeição e estadia ÷ horas por dia; ferramentas e EPI ÷ horas por ano; ' +
+      'preço de venda/h = custo/h × (1 + despesas administrativas) ÷ (1 − impostos − lucro). As colunas finais mostram a composição do preço de venda (custo direto + despesas administrativas + impostos + lucro = 100%). Linhas marcadas como exemplo devem ser substituídas pelos seus valores.</p>' +
+      '<div style="overflow-x:auto;"><table style="width:100%;"><thead><tr>' +
+      '<th>Função</th><th>Salário/h</th><th>Refeição/dia</th><th>Estadia/dia</th><th>Ferram./ano</th><th>EPI/ano</th>' +
+      '<th>Encargos/h</th><th>Refeição/h</th><th>Estadia/h</th><th>Ferram./h</th><th>EPI/h</th><th>Custo/h</th><th>Preço/h</th><th>Diária venda</th><th>Custo direto %</th><th>Desp. adm. %</th><th>Impostos %</th><th>Lucro %</th><th>Ativo</th><th></th></tr></thead><tbody>';
+    var linhas = THH_DADOS.funcoes.slice();
+    linhas.push({ id: 'novo', funcao: '', salarioHora: '', refeicaoDia: '', estadiaDia: '', ferramentasAno: '', epiAno: '', ativo: true, exemplo: false, custo: null });
+    linhas.forEach(function (f) {
+      var id = escaparHtml(f.id);
+      function entrada(campo, valor, largura) {
+        return '<td style="' + fundoEntrada + '"><input type="number" step="0.01" min="0" id="thh-f-' + id + '-' + campo + '" value="' + valor + '" style="width:' + largura + 'px; margin:0; padding:4px 6px;"' + desab + '></td>';
+      }
+      function calc(v) { return '<td style="' + fundoCalc + '">' + (f.custo ? hhMoeda_(v) : '') + '</td>'; }
+      html += '<tr>' +
+        '<td style="' + fundoEntrada + '"><input type="text" id="thh-f-' + id + '-funcao" value="' + escaparHtml(f.funcao) + '" placeholder="' + (f.id === 'novo' ? 'Nova função' : '') + '" style="min-width:150px; margin:0; padding:4px 6px;"' + desab + '>' +
+        (f.exemplo ? ' <span style="font-size:11px; color:var(--texto-suave);">(exemplo)</span>' : '') + '</td>' +
+        entrada('salarioHora', f.salarioHora, 80) + entrada('refeicaoDia', f.refeicaoDia, 80) + entrada('estadiaDia', f.estadiaDia, 80) +
+        entrada('ferramentasAno', f.ferramentasAno, 90) + entrada('epiAno', f.epiAno, 90) +
+        calc(f.custo && f.custo.encargosHora) + calc(f.custo && f.custo.refeicaoHora) + calc(f.custo && f.custo.estadiaHora) +
+        calc(f.custo && f.custo.ferramentasHora) + calc(f.custo && f.custo.epiHora) +
+        '<td style="' + fundoCalc + '"><strong>' + (f.custo ? hhMoeda_(f.custo.custoTotalHora) : '') + '</strong></td>' +
+        '<td style="' + fundoCalc + '"><strong>' + (f.custo ? hhMoeda_(f.custo.precoVendaHora) : '') + '</strong></td>' +
+        calc(f.custo && f.custo.diariaVenda) +
+        thhComposicaoCols_(f, p, fundoCalc) +
+        '<td style="text-align:center;"><input type="checkbox" id="thh-f-' + id + '-ativo" style="margin:0; width:auto;"' + (f.ativo ? ' checked' : '') + desab + '></td>' +
+        '<td>' + (podeEditar ? '<button class="botao-secundario" onclick="salvarFuncaoTabelaHh_(\'' + id + '\')">' + (f.id === 'novo' ? 'Adicionar' : 'Salvar') + '</button>' : '') + '</td></tr>';
+    });
+    html += '</tbody></table></div></div>';
+    document.getElementById('orc-subconteudo').innerHTML = html;
+  }
+
+  function thhRecalcPreview_() {
+    var hd = thhLerNumero_('thh-p-HORAS_DIA');
+    var dm = thhLerNumero_('thh-p-DIAS_MES');
+    document.getElementById('thh-calc-horasmes').textContent = (hd * dm).toLocaleString('pt-BR');
+    document.getElementById('thh-calc-horasano').textContent = (hd * dm * 12).toLocaleString('pt-BR');
+    var soma = { A: 0, B: 0, C: 0 };
+    THH_DADOS.premissas.encargos.forEach(function (e) {
+      if (!e.calculado) soma[e.chave.charAt(4)] += thhLerNumero_('thh-p-' + e.chave);
+    });
+    var d = soma.A * soma.B / 100;
+    var fmt = function (n) { return n.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + '%'; };
+    document.getElementById('thh-enc-D').textContent = fmt(d);
+    document.getElementById('thh-enc-total').textContent = fmt(soma.A + soma.B + soma.C + d);
+  }
+
+  function salvarPremissasHh_() {
+    var valores = {
+      HORAS_DIA: thhLerNumero_('thh-p-HORAS_DIA'), DIAS_MES: thhLerNumero_('thh-p-DIAS_MES'),
+      DESP_ADM: thhLerNumero_('thh-p-DESP_ADM'), IMPOSTOS: thhLerNumero_('thh-p-IMPOSTOS'), LUCRO: thhLerNumero_('thh-p-LUCRO')
+    };
+    THH_DADOS.premissas.encargos.forEach(function (e) {
+      if (!e.calculado) valores[e.chave] = thhLerNumero_('thh-p-' + e.chave);
+    });
+    google.script.run
+      .withSuccessHandler(function (dados) {
+        THH_DADOS = dados;
+        desenharTabelaHhConfig_();
+        mostrarAviso('Premissas da Tabela HH salvas.', 'sucesso');
+      })
+      .withFailureHandler(mostrarErroGeral)
+      .salvarPremissasHh(ESTADO.token, valores);
+  }
+
+  function salvarFuncaoTabelaHh_(id) {
+    var dados = {
+      funcao: document.getElementById('thh-f-' + id + '-funcao').value.trim(),
+      salarioHora: thhLerNumero_('thh-f-' + id + '-salarioHora'),
+      refeicaoDia: thhLerNumero_('thh-f-' + id + '-refeicaoDia'),
+      estadiaDia: thhLerNumero_('thh-f-' + id + '-estadiaDia'),
+      ferramentasAno: thhLerNumero_('thh-f-' + id + '-ferramentasAno'),
+      epiAno: thhLerNumero_('thh-f-' + id + '-epiAno'),
+      ativo: document.getElementById('thh-f-' + id + '-ativo').checked
+    };
+    if (id !== 'novo') dados.id = id;
+    google.script.run
+      .withSuccessHandler(function (r) {
+        THH_DADOS = r;
+        desenharTabelaHhConfig_();
+        mostrarAviso('Função salva na Tabela HH.', 'sucesso');
+      })
+      .withFailureHandler(mostrarErroGeral)
+      .salvarFuncaoTabelaHh(ESTADO.token, dados);
+  }
+
+  /* ----- HH dentro do orçamento ----- */
+
+  function hhItensCartaoHtml_() {
+    return '<div class="cartao" id="hhi-cartao"><details id="hhi-detalhes" ontoggle="abrirItensHh_(this)">' +
+      '<summary style="cursor:pointer; font-weight:600;">Mão de obra por HH (Tabela HH)</summary>' +
+      '<div id="hhi-corpo" style="margin-top:12px;"></div></details></div>';
+  }
+
+  function abrirItensHh_(detalhes) {
+    if (!detalhes.open) return;
+    if (HHI_DADOS && HHI_ORC_ID === ORCAMENTO_ATUAL.id) return;
+    carregarItensHh_();
+  }
+
+  function carregarItensHh_() {
+    var corpo = document.getElementById('hhi-corpo');
+    corpo.innerHTML = '<span style="color:var(--texto-suave); font-size:13px;">Carregando HH do orçamento...</span>';
+    google.script.run
+      .withSuccessHandler(function (dados) {
+        HHI_DADOS = dados;
+        HHI_ORC_ID = ORCAMENTO_ATUAL.id;
+        desenharItensHh_();
+      })
+      .withFailureHandler(function (erro) {
+        corpo.innerHTML = '<div class="mensagem-erro" style="display:block;">' + escaparHtml(erro.message || 'Erro ao carregar o HH do orçamento.') + '</div>';
+      })
+      .obterItensHhOrcamento(ESTADO.token, ORCAMENTO_ATUAL.id);
+  }
+
+  function desenharItensHh_() {
+    var podeEditar = ESTADO.usuario.permissoes.orcamentos.editar;
+    var desab = podeEditar ? '' : ' disabled';
+    var d = HHI_DADOS;
+    var t = d.totais;
+    var temDesatualizado = d.itens.some(function (i) { return i.desatualizado; });
+    var html = '<p style="color:var(--texto-suave); font-size:13px; margin-top:0;">Escolha a função da Tabela HH, a quantidade de profissionais e as horas de cada um. ' +
+      'O custo/h e o preço/h ficam gravados quando a linha é salva e <strong>não mudam</strong> se a Tabela HH for atualizada depois; use "Atualizar valores" para trazer os valores atuais. ' +
+      'Este bloco é um resumo à parte e não entra no total dos itens do orçamento.</p>';
+
+    html += '<div style="overflow-x:auto;"><table style="width:100%;"><thead><tr>' +
+      '<th>Função</th><th>Qtd</th><th>Horas/prof.</th><th>Total HH</th><th>Custo/h</th><th>Preço/h</th><th>Custo total</th><th>Preço total</th><th></th></tr></thead><tbody>';
+    d.itens.forEach(function (i) {
+      var id = escaparHtml(i.id);
+      var aviso = '';
+      if (i.funcaoRemovida) aviso = '<div style="font-size:11px; color:var(--texto-suave);">Função não existe mais na Tabela HH (valores gravados mantidos).</div>';
+      else if (i.desatualizado) aviso = '<div style="font-size:11px; color:var(--texto-suave);">Tabela HH hoje: custo ' + hhMoeda_(i.custoHoraAtual) + ' / preço ' + hhMoeda_(i.precoHoraAtual) + '</div>';
+      html += '<tr><td>' + escaparHtml(i.funcao) + aviso + '</td>' +
+        '<td><input type="number" min="0" step="1" id="hhi-qtd-' + id + '" value="' + i.quantidade + '" style="width:70px; margin:0; padding:4px 6px;" onchange="salvarItemHh_(\'' + id + '\')"' + desab + '></td>' +
+        '<td><input type="number" min="0" step="0.5" id="hhi-h-' + id + '" value="' + i.horas + '" style="width:80px; margin:0; padding:4px 6px;" onchange="salvarItemHh_(\'' + id + '\')"' + desab + '></td>' +
+        '<td>' + i.totalHH.toLocaleString('pt-BR') + '</td><td>' + hhMoeda_(i.custoHora) + '</td><td>' + hhMoeda_(i.precoHora) + '</td>' +
+        '<td>' + hhMoeda_(i.custoTotal) + '</td><td><strong>' + hhMoeda_(i.precoTotal) + '</strong></td>' +
+        '<td>' + (podeEditar ? '<button class="botao-secundario" onclick="removerItemHh_(\'' + id + '\')">Remover</button>' : '') + '</td></tr>';
+    });
+    if (d.itens.length === 0) html += '<tr><td colspan="9">Nenhuma linha de HH neste orçamento.</td></tr>';
+    if (podeEditar) {
+      var opcoes = '<option value="">Selecione a função...</option>';
+      d.funcoesDisponiveis.forEach(function (f) {
+        opcoes += '<option value="' + escaparHtml(f.id) + '">' + escaparHtml(f.funcao) + ' (' + hhMoeda_(f.precoHora) + '/h)</option>';
+      });
+      html += '<tr><td><select id="hhi-novo-funcao" style="margin:0;">' + opcoes + '</select></td>' +
+        '<td><input type="number" min="0" step="1" id="hhi-novo-qtd" value="1" style="width:70px; margin:0; padding:4px 6px;"></td>' +
+        '<td><input type="number" min="0" step="0.5" id="hhi-novo-h" value="" placeholder="0" style="width:80px; margin:0; padding:4px 6px;"></td>' +
+        '<td colspan="5"></td><td><button class="botao-primario" style="width:auto;" onclick="adicionarItemHh_()">Adicionar</button></td></tr>';
+    }
+    html += '</tbody></table></div>';
+
+    html += '<div style="display:flex; gap:24px; flex-wrap:wrap; margin-top:12px;">' +
+      '<div><div style="font-size:12px; color:var(--texto-suave);">Total de HH</div><strong>' + t.totalHH.toLocaleString('pt-BR') + '</strong></div>' +
+      '<div><div style="font-size:12px; color:var(--texto-suave);">Custo total</div><strong>' + hhMoeda_(t.custoTotal) + '</strong></div>' +
+      '<div><div style="font-size:12px; color:var(--texto-suave);">Valor do orçamento (HH)</div><strong>' + hhMoeda_(t.valor) + '</strong></div>' +
+      '<div><div style="font-size:12px; color:var(--texto-suave);">Margem bruta</div><strong>' + hhMoeda_(t.margemBruta) + ' (' + t.margemPercentual.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + '%)</strong></div>' +
+      '</div>';
+    if (podeEditar && d.itens.length) {
+      html += '<div style="margin-top:12px;"><button class="botao-secundario" onclick="atualizarItensHh_()">Atualizar valores da Tabela HH' + (temDesatualizado ? ' (há linhas desatualizadas)' : '') + '</button></div>';
+    }
+    document.getElementById('hhi-corpo').innerHTML = html;
+  }
+
+  function itemHhPorId_(id) {
+    return HHI_DADOS.itens.filter(function (x) { return x.id === id; })[0];
+  }
+
+  function aplicarRespostaItensHh_(dados) {
+    HHI_DADOS = dados;
+    desenharItensHh_();
+  }
+
+  function salvarItemHh_(id) {
+    var item = itemHhPorId_(id);
+    if (!item) return;
+    google.script.run
+      .withSuccessHandler(aplicarRespostaItensHh_)
+      .withFailureHandler(function (erro) { mostrarErroGeral(erro); desenharItensHh_(); })
+      .salvarItemHhOrcamento(ESTADO.token, ORCAMENTO_ATUAL.id, {
+        id: id, funcaoId: item.funcaoId,
+        quantidade: thhLerNumero_('hhi-qtd-' + id), horas: thhLerNumero_('hhi-h-' + id)
+      });
+  }
+
+  function adicionarItemHh_() {
+    var funcaoId = document.getElementById('hhi-novo-funcao').value;
+    if (!funcaoId) { mostrarAviso('Selecione a função.', 'erro'); return; }
+    google.script.run
+      .withSuccessHandler(aplicarRespostaItensHh_)
+      .withFailureHandler(mostrarErroGeral)
+      .salvarItemHhOrcamento(ESTADO.token, ORCAMENTO_ATUAL.id, {
+        funcaoId: funcaoId, quantidade: thhLerNumero_('hhi-novo-qtd'), horas: thhLerNumero_('hhi-novo-h')
+      });
+  }
+
+  function removerItemHh_(id) {
+    if (!window.confirm('Remover esta linha de HH do orçamento?')) return;
+    google.script.run
+      .withSuccessHandler(aplicarRespostaItensHh_)
+      .withFailureHandler(mostrarErroGeral)
+      .removerItemHhOrcamento(ESTADO.token, ORCAMENTO_ATUAL.id, id);
+  }
+
+  function atualizarItensHh_() {
+    google.script.run
+      .withSuccessHandler(function (dados) {
+        aplicarRespostaItensHh_(dados);
+        mostrarAviso('Valores atualizados com a Tabela HH atual.', 'sucesso');
+      })
+      .withFailureHandler(mostrarErroGeral)
+      .atualizarItensHhOrcamento(ESTADO.token, ORCAMENTO_ATUAL.id, '');
+  }
+
+
+// ===== Editor de composição (cadastro e direto na etapa do orçamento, sem recarregar a página) =====
+var EC = { catalogo: null, comp: null, linhas: [], ctx: null };
+function ecEsc_(t) { return String(t == null ? '' : t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'); } // nomes com 1/2" nao quebram os campos
+
+function ecCarregarCatalogo_(pronto) {
+  if (EC.catalogo) return pronto(EC.catalogo);
+  var cat = { material: null, mao_de_obra: null };
+  var fim = function () { if (cat.material && cat.mao_de_obra) { EC.catalogo = cat; pronto(cat); } };
+  google.script.run.withSuccessHandler(function (l) { cat.material = (l || []).filter(function (x) { return x.ativo !== false && x.ativo !== 'FALSE'; }); fim(); })
+    .withFailureHandler(mostrarErroGeral).listarItensMaterial(ESTADO.token);
+  google.script.run.withSuccessHandler(function (l) { cat.mao_de_obra = (l || []).filter(function (x) { return x.ativo !== false && x.ativo !== 'FALSE'; }); fim(); })
+    .withFailureHandler(mostrarErroGeral).listarItensMaoDeObra(ESTADO.token);
+}
+function ecItem_(tipo, id) {
+  var l = (EC.catalogo && EC.catalogo[tipo]) || [];
+  for (var i = 0; i < l.length; i++) if (String(l[i].id) === String(id)) return l[i];
+  return null;
+}
+function ecFechar_() { var o = document.getElementById('ec-overlay'); if (o) o.remove(); EC.comp = null; EC.ctx = null; }
+
+// ctx: { composicaoId, orcamentoId?, itemOrcamentoId?, aoSalvar(resultado) }
+function abrirEditorComposicao_(ctx) {
+  ecFechar_();
+  EC.ctx = ctx;
+  var o = document.createElement('div');
+  o.id = 'ec-overlay';
+  o.style.cssText = 'position:fixed; inset:0; background:rgba(16,24,40,.45); z-index:9999; display:flex; align-items:flex-start; justify-content:center; overflow:auto; padding:30px 12px;';
+  o.innerHTML = '<div id="ec-caixa" style="background:#fff; border-radius:10px; width:100%; max-width:980px; padding:18px 20px; box-shadow:0 10px 30px rgba(0,0,0,.25);">Carregando composição...</div>';
+  document.body.appendChild(o);
+  var faltam = 2, comp = null;
+  var seguir = function () { if (--faltam === 0) ecDesenhar_(comp); };
+  ecCarregarCatalogo_(seguir);
+  google.script.run.withSuccessHandler(function (c) { comp = c; seguir(); })
+    .withFailureHandler(function (e) { ecFechar_(); mostrarErroGeral(e); })
+    .obterComposicaoParaEdicao(ESTADO.token, ctx.composicaoId, ctx.orcamentoId || '');
+}
+
+function ecDesenhar_(comp) {
+  EC.comp = comp;
+  EC.linhas = (comp.subitens || []).map(function (s) { return { id: s.id, tipoItem: s.tipoItem === 'material' ? 'material' : 'mao_de_obra', itemId: s.itemId, quantidade: s.quantidade, nomeAntigo: s.nomeItem }; });
+  var ctx = EC.ctx, noOrc = !!ctx.itemOrcamentoId, usos = comp.usos || [];
+  var h = '<div style="display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:10px;">' +
+    '<h3 style="margin:0;">✏️ Editar composição <span style="font-size:13px; color:#667085; font-weight:400;">' + ecEsc_(comp.codigo || '') + '</span></h3>' +
+    '<button class="botao-secundario" onclick="ecFechar_()">✕ Fechar</button></div>' +
+    '<div style="display:grid; grid-template-columns:2fr 110px; gap:10px;">' +
+    '<div><label>Título da composição</label><input type="text" id="ec-nome" value="' + ecEsc_(comp.nome || '') + '" style="width:100%; box-sizing:border-box;"></div>' +
+    '<div><label>Unidade</label><input type="text" id="ec-unidade" value="' + ecEsc_(comp.unidade || 'un') + '" style="width:100%; box-sizing:border-box;"></div></div>' +
+    '<label>Descrição</label><textarea id="ec-descricao" rows="2" style="width:100%; box-sizing:border-box;">' + ecEsc_(comp.descricao || '') + '</textarea>' +
+    '<div style="margin-top:12px; overflow-x:auto;"><table style="width:100%;"><thead><tr><th style="width:130px;">Tipo</th><th>Item</th><th style="width:100px;">Qtde</th><th style="width:110px;">Custo unit.</th><th style="width:110px;">Total</th><th style="width:40px;"></th></tr></thead>' +
+    '<tbody id="ec-linhas"></tbody><tfoot><tr><td colspan="4" style="text-align:right; font-weight:600;">Custo unitário da composição:</td><td id="ec-total" style="font-weight:600;"></td><td></td></tr></tfoot></table></div>' +
+    '<button class="botao-secundario" style="margin-top:6px;" onclick="ecAdicionarLinha_()">+ Adicionar item</button>';
+  if (noOrc) {
+    var lista = usos.slice(0, 6).map(function (u) {
+      return '<li>' + (u.numeroProposta ? 'Proposta ' + u.numeroProposta + ' — ' : '') + ecEsc_(u.titulo || '') + ' <span style="color:#667085;">(' + ecEsc_(u.status || '') + ')</span></li>';
+    }).join('') + (usos.length > 6 ? '<li>e mais ' + (usos.length - 6) + '...</li>' : '');
+    h += '<div style="margin-top:14px; padding:10px 12px; border:1px solid #fedf89; background:#fffaeb; border-radius:8px;">' +
+      '<strong>Onde salvar a alteração?</strong>' +
+      '<label style="display:flex; gap:8px; align-items:flex-start; margin-top:6px; font-weight:400;"><input type="radio" name="ec-modo" value="copia"' + (usos.length ? ' checked' : '') + ' style="width:auto; margin-top:3px;"> <span>Só neste orçamento — cria uma cópia da composição com as alterações e troca só este item. A original fica como está.</span></label>' +
+      '<label style="display:flex; gap:8px; align-items:flex-start; margin-top:4px; font-weight:400;"><input type="radio" name="ec-modo" value="original"' + (usos.length ? '' : ' checked') + ' style="width:auto; margin-top:3px;"> <span>Na composição original do cadastro' +
+      (usos.length ? ' — <b>muda o custo também em ' + usos.length + ' outro(s) orçamento(s)</b> que usam esta composição:<ul style="margin:4px 0 0 18px; padding:0;">' + lista + '</ul>' : ' — nenhum outro orçamento usa esta composição.') + '</span></label></div>';
+  }
+  h += '<div style="display:flex; gap:8px; flex-wrap:wrap; justify-content:flex-end; margin-top:14px;">' +
+    (noOrc ? '' : '<button class="botao-secundario" onclick="ecDuplicar_()">📄 Duplicar</button>') +
+    '<button class="botao-secundario" onclick="ecFechar_()">Cancelar</button>' +
+    '<button class="botao-primario" style="width:auto;" onclick="ecSalvar_()">💾 Salvar composição</button></div>';
+  document.getElementById('ec-caixa').innerHTML = h;
+  if (!EC.linhas.length) EC.linhas.push({ id: '', tipoItem: 'mao_de_obra', itemId: '', quantidade: 1 });
+  ecDesenharLinhas_();
+}
+
+function ecLer_() {
+  EC.linhas.forEach(function (l, i) {
+    var t = document.getElementById('ec-t-' + i), it = document.getElementById('ec-i-' + i), q = document.getElementById('ec-q-' + i);
+    if (t) l.tipoItem = t.value;
+    if (it) l.itemId = it.value;
+    if (q) l.quantidade = q.value;
+  });
+}
+function ecDesenharLinhas_() {
+  var tb = document.getElementById('ec-linhas'); if (!tb) return;
+  tb.innerHTML = EC.linhas.map(function (l, i) {
+    var cat = (EC.catalogo && EC.catalogo[l.tipoItem]) || [];
+    var achou = ecItem_(l.tipoItem, l.itemId);
+    var opcoes = '<option value="">Escolha o item...</option>' + (l.itemId && !achou ? '<option value="' + ecEsc_(l.itemId) + '" selected>' + ecEsc_(l.nomeAntigo || '(item inativo/removido)') + '</option>' : '') +
+      cat.map(function (x) { return '<option value="' + ecEsc_(x.id) + '"' + (String(x.id) === String(l.itemId) ? ' selected' : '') + '>' + ecEsc_((x.codigo ? x.codigo + ' — ' : '') + x.nome + (x.unidade ? ' (' + x.unidade + ')' : '')) + '</option>'; }).join('');
+    return '<tr>' +
+      '<td><select id="ec-t-' + i + '" onchange="ecLer_(); EC.linhas[' + i + '].itemId=\'\'; ecDesenharLinhas_();"><option value="material"' + (l.tipoItem === 'material' ? ' selected' : '') + '>Material</option><option value="mao_de_obra"' + (l.tipoItem !== 'material' ? ' selected' : '') + '>Mão de Obra</option></select></td>' +
+      '<td><select id="ec-i-' + i + '" style="width:100%;" onchange="ecLer_(); ecTotais_();">' + opcoes + '</select></td>' +
+      '<td><input type="number" min="0" step="any" id="ec-q-' + i + '" value="' + ecEsc_(String(l.quantidade == null ? '' : l.quantidade)) + '" oninput="ecLer_(); ecTotais_();" style="width:90px;"></td>' +
+      '<td id="ec-cu-' + i + '"></td><td id="ec-ct-' + i + '"></td>' +
+      '<td><button class="botao-perigo" title="Tirar este item da composição" onclick="ecLer_(); EC.linhas.splice(' + i + ',1); ecDesenharLinhas_();">✕</button></td></tr>';
+  }).join('') || '<tr><td colspan="6" style="color:#667085;">Nenhum item. Clique em "+ Adicionar item".</td></tr>';
+  ecTotais_();
+}
+function ecTotais_() {
+  var total = 0;
+  EC.linhas.forEach(function (l, i) {
+    var it = ecItem_(l.tipoItem, l.itemId), cu = it ? Number(it.custoUnitario) || 0 : 0, ct = cu * (Number(l.quantidade) || 0);
+    total += ct;
+    var a = document.getElementById('ec-cu-' + i), b = document.getElementById('ec-ct-' + i);
+    if (a) a.textContent = it ? formatarMoeda(cu) : '—';
+    if (b) b.textContent = it ? formatarMoeda(ct) : '—';
+  });
+  var t = document.getElementById('ec-total'); if (t) t.textContent = formatarMoeda(total);
+}
+function ecAdicionarLinha_() { ecLer_(); EC.linhas.push({ id: '', tipoItem: 'mao_de_obra', itemId: '', quantidade: 1 }); ecDesenharLinhas_(); }
+
+function ecDados_() {
+  ecLer_();
+  var nome = document.getElementById('ec-nome').value.trim();
+  if (!nome) { alert('Informe o título da composição.'); return null; }
+  var incompletas = EC.linhas.filter(function (l) { return !l.itemId || !(Number(l.quantidade) > 0); });
+  if (incompletas.length && !confirm(incompletas.length + ' linha(s) sem item ou sem quantidade serão ignoradas. Continuar?')) return null;
+  return {
+    nome: nome, descricao: document.getElementById('ec-descricao').value.trim(), unidade: document.getElementById('ec-unidade').value.trim() || 'un',
+    subitens: EC.linhas.filter(function (l) { return l.itemId && Number(l.quantidade) > 0; }).map(function (l) { return { id: l.id || '', tipoItem: l.tipoItem, itemId: l.itemId, quantidade: Number(l.quantidade) }; })
+  };
+}
+
+function ecSalvar_() {
+  var dados = ecDados_(); if (!dados) return;
+  var ctx = EC.ctx;
+  var ok = function (r) { var cb = ctx.aoSalvar; ecFechar_(); mostrarAviso('Composição salva.', 'sucesso'); if (cb) cb(r); };
+  if (ctx.itemOrcamentoId) {
+    var radio = document.querySelector('input[name="ec-modo"]:checked'), modo = radio ? radio.value : 'original';
+    google.script.run.withSuccessHandler(ok).withFailureHandler(mostrarErroGeral)
+      .salvarComposicaoNoOrcamento(ESTADO.token, ctx.orcamentoId, ctx.itemOrcamentoId, dados, modo);
+  } else {
+    google.script.run.withSuccessHandler(ok).withFailureHandler(mostrarErroGeral)
+      .salvarComposicaoCompleta(ESTADO.token, ctx.composicaoId, dados);
+  }
+}
+
+function duplicarComposicaoTela_(composicaoId, nomeAtual, depois) {
+  var nome = prompt('Nome da nova composição (cópia):', (nomeAtual || 'Composição') + ' (cópia)');
+  if (nome === null) return;
+  google.script.run.withSuccessHandler(function (r) {
+    mostrarAviso('Composição duplicada: ' + r.nome, 'sucesso');
+    if (depois) depois(r);
+  }).withFailureHandler(mostrarErroGeral).duplicarComposicao(ESTADO.token, composicaoId, nome);
+}
+function ecDuplicar_() {
+  var ctx = EC.ctx, nome = document.getElementById('ec-nome').value;
+  duplicarComposicaoTela_(ctx.composicaoId, nome, function (r) {
+    if (typeof renderizarComposicoes === 'function' && document.getElementById('formulario-composicao')) renderizarComposicoes();
+    abrirEditorComposicao_({ composicaoId: r.id, aoSalvar: ctx.aoSalvar });
+  });
+}
+
+// --- na etapa do orçamento: botão ✏️ ao lado do nome de cada composição ---
+function editarComposicaoDoItem_(itemId) {
+  var item = null;
+  ((ORCAMENTO_ATUAL && ORCAMENTO_ATUAL.etapas) || []).forEach(function (e) { (e.itens || []).forEach(function (it) { if (String(it.id) === String(itemId)) item = it; }); });
+  if (!item) return mostrarAviso('Item não encontrado. Atualize o orçamento.', 'erro');
+  abrirEditorComposicao_({
+    composicaoId: item.referenciaId, orcamentoId: ORCAMENTO_ATUAL.id, itemOrcamentoId: item.id,
+    aoSalvar: function (r) {
+      (r.respostas || []).forEach(function (resp) { aplicarRespostaEdicaoItem_(resp); });
+      if (item.custoPersonalizado) mostrarAviso('Composição salva. Este item usa custo personalizado no orçamento — volte ao custo do catálogo para usar o novo custo.', 'sucesso');
+    }
+  });
+}
+(function () {
+  var original = itemLinhaHtml_;
+  itemLinhaHtml_ = function (item, podeEditar) {
+    var html = original(item, podeEditar);
+    if (podeEditar && item && item.tipoItem === 'composicao') {
+      var i = html.indexOf('</td>');
+      if (i > 0) html = html.slice(0, i) + ' <button class="botao-secundario" style="padding:2px 8px; font-size:12px;" title="Editar esta composição aqui mesmo" onclick="editarComposicaoDoItem_(\'' + item.id + '\')">✏️ Editar</button>' + html.slice(i);
+    }
+    return html;
+  };
+})();
+
+// --- no cadastro de composições: Editar e Duplicar na lista e no detalhe ---
+(function () {
+  var podeEditar = function () { return ESTADO.usuario && ESTADO.usuario.permissoes && ESTADO.usuario.permissoes.orcamentos && ESTADO.usuario.permissoes.orcamentos.editar; };
+  var podeCriar = function () { return ESTADO.usuario && ESTADO.usuario.permissoes && ESTADO.usuario.permissoes.orcamentos && ESTADO.usuario.permissoes.orcamentos.criar; };
+  var lista = desenharListaComposicoes;
+  desenharListaComposicoes = function (composicoes) {
+    var r = lista.apply(this, arguments);
+    var mapa = {}; (composicoes || []).forEach(function (c) { mapa[String(c.id)] = c; });
+    Array.prototype.forEach.call(document.querySelectorAll('button[onclick^="abrirDetalheComposicao("]'), function (b) {
+      var m = (b.getAttribute('onclick') || '').match(/abrirDetalheComposicao\('([^']+)'\)/); if (!m || b.dataset.ec) return;
+      b.dataset.ec = '1';
+      var id = m[1], c = mapa[id] || {};
+      if (podeEditar()) {
+        var e = document.createElement('button'); e.className = 'botao-secundario'; e.textContent = '✏️ Editar'; e.style.marginLeft = '4px';
+        e.onclick = function () { abrirEditorComposicao_({ composicaoId: id, aoSalvar: function () { renderizarComposicoes(); } }); };
+        b.parentNode.appendChild(e);
+      }
+      if (podeCriar()) {
+        var d = document.createElement('button'); d.className = 'botao-secundario'; d.textContent = '📄 Duplicar'; d.style.marginLeft = '4px';
+        d.onclick = function () { duplicarComposicaoTela_(id, c.nome, function (r) { renderizarComposicoes(); abrirEditorComposicao_({ composicaoId: r.id, aoSalvar: function () { renderizarComposicoes(); } }); }); };
+        b.parentNode.appendChild(d);
+      }
+    });
+    return r;
+  };
+  var detalhe = desenharDetalheComposicao;
+  desenharDetalheComposicao = function (composicao) {
+    var r = detalhe.apply(this, arguments);
+    var barra = document.querySelector('#orc-subconteudo .barra-acoes');
+    if (barra && composicao) {
+      if (podeEditar()) {
+        var e = document.createElement('button'); e.className = 'botao-primario'; e.style.width = 'auto'; e.style.marginLeft = '6px'; e.textContent = '✏️ Editar composição';
+        e.onclick = function () { abrirEditorComposicao_({ composicaoId: composicao.id, aoSalvar: function () { abrirDetalheComposicao(composicao.id); } }); };
+        barra.appendChild(e);
+      }
+      if (podeCriar()) {
+        var d = document.createElement('button'); d.className = 'botao-secundario'; d.style.marginLeft = '6px'; d.textContent = '📄 Duplicar';
+        d.onclick = function () { duplicarComposicaoTela_(composicao.id, composicao.nome, function (x) { abrirDetalheComposicao(x.id); }); };
+        barra.appendChild(d);
+      }
+    }
+    return r;
+  };
+})();
+
+</script>

@@ -1,0 +1,402 @@
+<script>
+  var CLIENTE_ATUAL = null;
+  var CONTATOS_ATUAL = [];
+
+  function renderizarModuloClientes(conteudo) {
+    conteudo.innerHTML = '<div id="clientes-corpo">Carregando...</div>';
+    google.script.run
+      .withSuccessHandler(function (clientes) { desenharListaClientes(clientes); })
+      .withFailureHandler(mostrarErroGeral)
+      .listarClientes(ESTADO.token);
+  }
+
+  function desenharListaClientes(clientes) {
+    var podeCriar = ESTADO.usuario.permissoes.crm.criar;
+    var podeEditar = ESTADO.usuario.permissoes.crm.editar;
+    var html = '';
+
+    if (podeCriar) {
+      html += '<div class="barra-acoes"><button class="botao-primario" style="width:auto;" onclick="abrirFormularioNovoCliente()">+ Novo Cliente</button></div>';
+    }
+
+    html += '<div class="cartao"><div style="overflow-x:auto;"><table><thead><tr><th>Empresa</th><th>CNPJ</th><th>Portal</th><th>Status</th><th>Contatos</th><th>Ações</th></tr></thead><tbody>';
+
+    if (clientes.length === 0) {
+      html += '<tr><td colspan="6" style="text-align:center; color: var(--texto-suave);">Nenhum cliente cadastrado ainda.</td></tr>';
+    }
+
+    clientes.forEach(function (c) {
+      html += '<tr>' +
+        '<td>' + escaparHtml(c.nomeEmpresa) + '</td>' +
+        '<td>' + escaparHtml(formatarCnpjExibicao(c.cnpj)) + '</td>' +
+        '<td>' + escaparHtml(c.portal === 'Outro' ? c.portalOutro : c.portal) + '</td>' +
+        '<td><span class="selo ' + classeSeloStatus(c.status) + '">' + escaparHtml(c.status) + '</span></td>' +
+        '<td>' + c.totalContatos + '</td>' +
+        '<td style="white-space:nowrap;"><button class="botao-secundario" onclick="abrirDetalheCliente(\'' + c.id + '\')">Ver</button>' +
+        (podeEditar && c.status !== 'Inativo' ? ' <button class="botao-perigo" onclick="arquivarClienteLista_(\'' + c.id + '\')">Arquivar</button>' : '') +
+        '</td>' +
+        '</tr>';
+    });
+
+    html += '</tbody></table></div></div>';
+
+    if (podeCriar) html += formularioClienteHtml_(null);
+
+    document.getElementById('clientes-corpo').innerHTML = html;
+  }
+
+  function classeSeloStatus(status) {
+    if (status === 'Ativo') return 'selo-ativo';
+    if (status === 'Inativo') return 'selo-inativo';
+    return 'selo-prospecto';
+  }
+
+  function formatarCnpjExibicao(cnpj) {
+    if (!cnpj) return '-';
+    if (cnpj.length !== 14) return cnpj;
+    return cnpj.replace(/(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})/, '$1.$2.$3/$4-$5');
+  }
+
+  function mascararCnpj(campo) {
+    var v = campo.value.replace(/\D/g, '').slice(0, 14);
+    if (v.length > 12) v = v.replace(/(\d{2})(\d{3})(\d{3})(\d{4})(\d{0,2})/, '$1.$2.$3/$4-$5');
+    else if (v.length > 8) v = v.replace(/(\d{2})(\d{3})(\d{3})(\d{0,4})/, '$1.$2.$3/$4');
+    else if (v.length > 5) v = v.replace(/(\d{2})(\d{3})(\d{0,3})/, '$1.$2.$3');
+    else if (v.length > 2) v = v.replace(/(\d{2})(\d{0,3})/, '$1.$2');
+    campo.value = v;
+  }
+
+  function formularioClienteHtml_(cliente) {
+    var editando = !!cliente;
+    var opcoesPortal = ['Nenhum', 'Ariba', 'Coupa', 'Outro'].map(function (p) {
+      return '<option value="' + p + '"' + (editando && cliente.portal === p ? ' selected' : '') + '>' + p + '</option>';
+    }).join('');
+    var opcoesStatus = ['Prospecto', 'Ativo', 'Inativo'].map(function (s) {
+      var marcado = editando ? cliente.status === s : s === 'Prospecto';
+      return '<option value="' + s + '"' + (marcado ? ' selected' : '') + '>' + s + '</option>';
+    }).join('');
+
+    return '<div id="formulario-cliente" class="cartao oculto">' +
+      '<h3 style="margin-top:0;">' + (editando ? 'Editar Cliente' : 'Novo Cliente') + '</h3>' +
+      '<label>CNPJ</label>' +
+      '<div style="display:flex; gap:8px; align-items:center;">' +
+      '<input type="text" id="cliente-cnpj" maxlength="18" placeholder="00.000.000/0000-00" oninput="mascararCnpj(this)" onblur="buscarDadosCnpj_()" style="flex:1; margin:0;" value="' + (editando ? formatarCnpjExibicao(cliente.cnpj) : '') + '">' +
+      '<button type="button" class="botao-secundario" style="width:auto; margin:0;" onclick="buscarDadosCnpj_()">Buscar dados</button>' +
+      '</div>' +
+      '<p id="cliente-cnpj-status" style="font-size:12px; margin:2px 0 8px; min-height:14px;"></p>' +
+      '<label>Nome da Empresa</label><input type="text" id="cliente-nome" value="' + (editando ? escaparHtml(cliente.nomeEmpresa) : '') + '">' +
+      '<label>Portal de Compras</label><select id="cliente-portal" onchange="alternarCampoPortalOutro()">' + opcoesPortal + '</select>' +
+      '<div id="campo-portal-outro" class="' + (editando && cliente.portal === 'Outro' ? '' : 'oculto') + '">' +
+      '<label>Qual portal?</label><input type="text" id="cliente-portal-outro" value="' + (editando ? escaparHtml(cliente.portalOutro || '') : '') + '">' +
+      '</div>' +
+      '<div style="display:flex; gap:12px; flex-wrap:wrap;">' +
+      '<div style="flex:1;"><label>Cidade</label><input type="text" id="cliente-cidade" value="' + (editando ? escaparHtml(cliente.cidade || '') : '') + '"></div>' +
+      '<div style="width:100px;"><label>UF</label><input type="text" id="cliente-estado" maxlength="2" value="' + (editando ? escaparHtml(cliente.estado || '') : '') + '"></div>' +
+      '</div>' +
+      '<label>Status</label><select id="cliente-status">' + opcoesStatus + '</select>' +
+      '<div id="cliente-erro" class="mensagem-erro"></div>' +
+      '<button class="botao-primario" style="width:auto;" onclick="salvarCliente(' + (editando ? '\'' + cliente.id + '\'' : 'null') + ')">Salvar</button> ' +
+      '<button class="botao-secundario" onclick="document.getElementById(\'formulario-cliente\').classList.add(\'oculto\')">Cancelar</button>' +
+      '</div>';
+  }
+
+  function buscarDadosCnpj_() {
+    var campo = document.getElementById('cliente-cnpj');
+    var cnpjLimpo = campo.value.replace(/\D/g, '');
+    var statusBox = document.getElementById('cliente-cnpj-status');
+    if (cnpjLimpo.length !== 14) { statusBox.textContent = ''; return; }
+
+    statusBox.textContent = 'Consultando CNPJ...';
+    statusBox.style.color = 'var(--texto-suave)';
+    google.script.run
+      .withSuccessHandler(function (info) {
+        if (info.nomeEmpresa) document.getElementById('cliente-nome').value = info.nomeEmpresa;
+        if (info.cidade) document.getElementById('cliente-cidade').value = info.cidade;
+        if (info.estado) document.getElementById('cliente-estado').value = info.estado;
+        statusBox.textContent = 'Dados preenchidos a partir do CNPJ.' + (info.situacao ? ' Situação: ' + info.situacao + '.' : '');
+        statusBox.style.color = 'var(--sucesso)';
+      })
+      .withFailureHandler(function (erro) {
+        statusBox.textContent = erro.message || 'Não foi possível consultar o CNPJ.';
+        statusBox.style.color = 'var(--erro)';
+      })
+      .consultarCnpj(ESTADO.token, cnpjLimpo);
+  }
+
+  function abrirFormularioNovoCliente() {
+    document.getElementById('formulario-cliente').classList.remove('oculto');
+  }
+
+  function alternarCampoPortalOutro() {
+    var portal = document.getElementById('cliente-portal').value;
+    document.getElementById('campo-portal-outro').classList.toggle('oculto', portal !== 'Outro');
+  }
+
+  function salvarCliente(clienteId) {
+    var dados = {
+      cnpj: document.getElementById('cliente-cnpj').value,
+      nomeEmpresa: document.getElementById('cliente-nome').value.trim(),
+      portal: document.getElementById('cliente-portal').value,
+      portalOutro: document.getElementById('cliente-portal-outro').value.trim(),
+      cidade: document.getElementById('cliente-cidade').value.trim(),
+      estado: document.getElementById('cliente-estado').value.trim(),
+      status: document.getElementById('cliente-status').value
+    };
+    var erroBox = document.getElementById('cliente-erro');
+    erroBox.style.display = 'none';
+
+    var proxy = google.script.run
+      .withSuccessHandler(function () {
+        if (clienteId) abrirDetalheCliente(clienteId);
+        else mudarAbaCRM_('clientes');
+      })
+      .withFailureHandler(function (erro) {
+        erroBox.textContent = erro.message || 'Erro ao salvar cliente.';
+        erroBox.style.display = 'block';
+      });
+
+    if (clienteId) proxy.editarCliente(ESTADO.token, clienteId, dados);
+    else proxy.criarCliente(ESTADO.token, dados);
+  }
+
+  function arquivarClienteLista_(clienteId) {
+    if (!confirm('Arquivar este cliente? Ele deixa de aparecer como ativo, mas nada é perdido.')) return;
+    google.script.run
+      .withSuccessHandler(function () { mostrarAviso('Cliente arquivado.', 'sucesso'); mudarAbaCRM_('clientes'); })
+      .withFailureHandler(mostrarErroGeral)
+      .alternarStatusCliente(ESTADO.token, clienteId, false);
+  }
+
+  // ---------- Detalhe do cliente + contatos ----------
+
+  function abrirDetalheCliente(clienteId) {
+    var conteudo = document.getElementById('crm-corpo');
+    conteudo.innerHTML = '<h2>Cliente</h2><div id="detalhe-cliente-corpo">Carregando...</div>';
+
+    var clienteCarregado = null, contatosCarregados = null, pendentes = 2;
+    function pronto() { if (--pendentes === 0) desenharDetalheCliente(clienteCarregado, contatosCarregados); }
+    google.script.run.withSuccessHandler(function (r) { clienteCarregado = r; pronto(); }).withFailureHandler(mostrarErroGeral).obterCliente(ESTADO.token, clienteId);
+    google.script.run.withSuccessHandler(function (r) { contatosCarregados = r; pronto(); }).withFailureHandler(mostrarErroGeral).listarContatos(ESTADO.token, clienteId);
+  }
+
+  function desenharDetalheCliente(cliente, contatos) {
+    CLIENTE_ATUAL = cliente;
+    CONTATOS_ATUAL = contatos;
+
+    var podeEditar = ESTADO.usuario.permissoes.crm.editar;
+    var podeCriar = ESTADO.usuario.permissoes.crm.criar;
+    var podeExcluir = ESTADO.usuario.permissoes.crm.excluir;
+    var estaAtivo = cliente.status !== 'Inativo';
+
+    var html = '<div class="barra-acoes" style="justify-content:flex-start;">' +
+      '<button class="botao-secundario" onclick="mudarAbaCRM_(\'clientes\')">&larr; Voltar</button>' +
+      (podeEditar ? ' <button class="botao-secundario" onclick="abrirEdicaoCliente()">Editar</button>' : '') +
+      (podeEditar ? ' <button class="' + (estaAtivo ? 'botao-perigo' : 'botao-primario') + '" style="width:auto;" onclick="alternarStatusClienteDetalhe_(' + (!estaAtivo) + ')">' + (estaAtivo ? 'Arquivar' : 'Reativar') + '</button>' : '') +
+      (podeExcluir ? ' <button class="botao-perigo" onclick="confirmarExcluirCliente_()">Excluir</button>' : '') +
+      '</div>';
+
+    html += '<div class="cartao">' +
+      '<h3 style="margin-top:0;">' + escaparHtml(cliente.nomeEmpresa) + '</h3>' +
+      '<p><strong>CNPJ:</strong> ' + escaparHtml(formatarCnpjExibicao(cliente.cnpj)) + '</p>' +
+      '<p><strong>Portal de Compras:</strong> ' + escaparHtml(cliente.portal === 'Outro' ? cliente.portalOutro : cliente.portal) + '</p>' +
+      '<p><strong>Cidade:</strong> ' + escaparHtml((cliente.cidade || '-') + (cliente.estado ? ' - ' + cliente.estado : '')) + '</p>' +
+      '<p><strong>Status:</strong> <span class="selo ' + classeSeloStatus(cliente.status) + '">' + escaparHtml(cliente.status) + '</span></p>' +
+      (cliente.pastaUrl ? '<p><a href="' + cliente.pastaUrl + '" target="_blank">Abrir pasta no Drive</a></p>' : '') +
+      '</div>';
+
+    html += '<div class="cartao">' +
+      '<div style="display:flex; justify-content:space-between; align-items:center;"><h3 style="margin:0;">Contatos</h3>' +
+      (podeCriar ? '<button class="botao-primario" style="width:auto;" onclick="abrirFormularioNovoContato()">+ Novo Contato</button>' : '') +
+      '</div>';
+
+    html += '<table style="margin-top:14px;"><thead><tr><th>Nome</th><th>Profissão/Cargo</th><th>Telefone</th><th>Email</th><th>Principal</th>' +
+      (podeEditar || podeExcluir ? '<th>Ações</th>' : '') + '</tr></thead><tbody>';
+
+    if (contatos.length === 0) {
+      html += '<tr><td colspan="6" style="text-align:center; color: var(--texto-suave);">Nenhum contato cadastrado.</td></tr>';
+    }
+
+    contatos.forEach(function (ct) {
+      html += '<tr>' +
+        '<td>' + escaparHtml(ct.nome) + '</td>' +
+        '<td>' + escaparHtml(ct.profissao || '-') + '</td>' +
+        '<td>' + escaparHtml(ct.telefone || '-') + '</td>' +
+        '<td>' + escaparHtml(ct.email || '-') + '</td>' +
+        '<td>' + (ct.principal ? '<span class="selo selo-ativo">Sim</span>' : '') + '</td>';
+      if (podeEditar || podeExcluir) {
+        html += '<td>' +
+          (podeEditar ? '<button class="botao-secundario" onclick="abrirEdicaoContato(\'' + ct.id + '\')">Editar</button> ' : '') +
+          (podeExcluir ? '<button class="botao-perigo" onclick="confirmarExcluirContato(\'' + ct.id + '\')">Excluir</button>' : '') +
+          '</td>';
+      }
+      html += '</tr>';
+    });
+
+    html += '</tbody></table>';
+    html += '<div id="formulario-contato" class="oculto" style="margin-top:16px;"></div>';
+    html += '</div>';
+
+    html += '<div class="cartao"><h3 style="margin-top:0;">Oportunidades</h3><div id="cliente-oportunidades">Carregando...</div></div>';
+    html += '<div class="cartao"><h3 style="margin-top:0;">Linha do Tempo</h3><div id="cliente-timeline">Carregando...</div></div>';
+
+    document.getElementById('detalhe-cliente-corpo').innerHTML = html;
+    carregarOportunidadesCliente_(cliente.id);
+    carregarTimelineCliente_(cliente.id);
+  }
+
+  function carregarOportunidadesCliente_(clienteId) {
+    google.script.run
+      .withSuccessHandler(function (lista) {
+        var doCliente = lista.filter(function (o) { return o.clienteId === clienteId; });
+        var html = '';
+        if (doCliente.length === 0) {
+          html = '<p style="color:var(--texto-suave);">Nenhuma oportunidade registrada para este cliente.</p>';
+        } else {
+          doCliente.forEach(function (o) {
+            html += '<div style="border-top:1px solid var(--borda, #e4e7ec); padding:10px 0;">' +
+              '<div style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:6px;">' +
+              '<strong>' + escaparHtml(o.titulo) + '</strong>' +
+              '<span class="selo ' + classeSeloEtapaOportunidade_(o.etapa) + '">' + escaparHtml(o.etapa) + '</span>' +
+              '</div>' +
+              '<p style="margin:4px 0 0; font-size:13px; color:var(--texto-suave);">' +
+              formatarMoeda(o.valorEstimado) + ' &nbsp;|&nbsp; Responsável: ' + escaparHtml(o.nomeResponsavel) + '</p>' +
+              '</div>';
+          });
+        }
+        if (ESTADO.usuario.permissoes.crm.criar) {
+          html += '<div style="margin-top:12px;"><button class="botao-secundario" onclick="abrirModulo(\'crm\')">Ir para o Funil</button></div>';
+        }
+        document.getElementById('cliente-oportunidades').innerHTML = html;
+      })
+      .withFailureHandler(mostrarErroGeral)
+      .listarOportunidades(ESTADO.token);
+  }
+
+  function classeSeloEtapaOportunidade_(etapa) {
+    if (etapa === 'Ganho') return 'selo-ativo';
+    if (etapa === 'Perdido') return 'selo-inativo';
+    return 'selo-prospecto';
+  }
+
+  function carregarTimelineCliente_(clienteId) {
+    google.script.run
+      .withSuccessHandler(function (historico) { desenharTimelineCliente_(clienteId, historico); })
+      .withFailureHandler(mostrarErroGeral)
+      .listarHistoricoCliente(ESTADO.token, clienteId);
+  }
+
+  function desenharTimelineCliente_(clienteId, historico) {
+    var podeCriar = ESTADO.usuario.permissoes.crm.criar;
+    var html = '';
+    if (podeCriar) {
+      html += '<div style="display:flex; gap:8px; margin-bottom:14px; flex-wrap:wrap;">' +
+        '<input type="text" id="cliente-nota-texto" placeholder="Adicionar uma nota..." style="flex:1;" onkeydown="if(event.key===\'Enter\')salvarNotaCliente_(\'' + clienteId + '\')">' +
+        '<button class="botao-primario" style="width:auto;" onclick="salvarNotaCliente_(\'' + clienteId + '\')">Adicionar</button>' +
+        '</div>';
+    }
+    if (historico.length === 0) {
+      html += '<p style="color:var(--texto-suave);">Nenhum evento registrado ainda.</p>';
+    } else {
+      historico.forEach(function (h) {
+        html += '<div class="linha-tempo-item">' +
+          '<div style="font-size:13px; color:var(--texto-suave);">' + formatarDataHoraBrCliente_(h.criadoEm) + ' — ' + escaparHtml(h.nomeAutor) + '</div>' +
+          '<div>' + escaparHtml(h.descricao) + '</div>' +
+          '</div>';
+      });
+    }
+    document.getElementById('cliente-timeline').innerHTML = html;
+  }
+
+  function salvarNotaCliente_(clienteId) {
+    var campo = document.getElementById('cliente-nota-texto');
+    var texto = campo.value.trim();
+    if (!texto) return;
+    google.script.run
+      .withSuccessHandler(function () { campo.value = ''; carregarTimelineCliente_(clienteId); })
+      .withFailureHandler(mostrarErroGeral)
+      .adicionarNotaCRM(ESTADO.token, { clienteId: clienteId, texto: texto });
+  }
+
+  function alternarStatusClienteDetalhe_(ativo) {
+    google.script.run
+      .withSuccessHandler(function () { mostrarAviso(ativo ? 'Cliente reativado.' : 'Cliente arquivado.', 'sucesso'); abrirDetalheCliente(CLIENTE_ATUAL.id); })
+      .withFailureHandler(mostrarErroGeral)
+      .alternarStatusCliente(ESTADO.token, CLIENTE_ATUAL.id, ativo);
+  }
+
+  function confirmarExcluirCliente_() {
+    if (!confirm('Excluir este cliente definitivamente? Os contatos dele também serão excluídos. Só é possível se ele nunca tiver tido orçamento ou projeto.')) return;
+    google.script.run
+      .withSuccessHandler(function () { mostrarAviso('Cliente excluído.', 'sucesso'); mudarAbaCRM_('clientes'); })
+      .withFailureHandler(mostrarErroGeral)
+      .excluirCliente(ESTADO.token, CLIENTE_ATUAL.id);
+  }
+
+  function abrirEdicaoCliente() {
+    var container = document.getElementById('detalhe-cliente-corpo');
+    var divTemp = document.createElement('div');
+    divTemp.innerHTML = formularioClienteHtml_(CLIENTE_ATUAL);
+    container.appendChild(divTemp.firstChild);
+    document.getElementById('formulario-cliente').classList.remove('oculto');
+    alternarCampoPortalOutro();
+  }
+
+  function formularioContatoHtml_(contato) {
+    var editando = !!contato;
+    return '<div class="cartao">' +
+      '<h4 style="margin-top:0;">' + (editando ? 'Editar Contato' : 'Novo Contato') + '</h4>' +
+      '<label>Nome</label><input type="text" id="contato-nome" value="' + (editando ? escaparHtml(contato.nome) : '') + '">' +
+      '<label>Profissão / Cargo</label><input type="text" id="contato-profissao" placeholder="Ex: Comprador, Engenheiro de Manutenção, PCM..." value="' + (editando ? escaparHtml(contato.profissao || '') : '') + '">' +
+      '<label>Telefone</label><input type="text" id="contato-telefone" value="' + (editando ? escaparHtml(contato.telefone || '') : '') + '">' +
+      '<label>Email</label><input type="email" id="contato-email" value="' + (editando ? escaparHtml(contato.email || '') : '') + '">' +
+      '<label><input type="checkbox" id="contato-principal" style="width:auto; display:inline-block; margin-right:6px;"' + (editando && contato.principal ? ' checked' : '') + '> Contato principal</label>' +
+      '<div id="contato-erro" class="mensagem-erro" style="margin-top:12px;"></div>' +
+      '<div style="margin-top:12px;">' +
+      '<button class="botao-primario" style="width:auto;" onclick="salvarContato(' + (editando ? '\'' + contato.id + '\'' : 'null') + ')">Salvar</button> ' +
+      '<button class="botao-secundario" onclick="document.getElementById(\'formulario-contato\').classList.add(\'oculto\')">Cancelar</button>' +
+      '</div></div>';
+  }
+
+  function abrirFormularioNovoContato() {
+    var box = document.getElementById('formulario-contato');
+    box.innerHTML = formularioContatoHtml_(null);
+    box.classList.remove('oculto');
+  }
+
+  function abrirEdicaoContato(contatoId) {
+    var contato = CONTATOS_ATUAL.filter(function (c) { return c.id === contatoId; })[0];
+    var box = document.getElementById('formulario-contato');
+    box.innerHTML = formularioContatoHtml_(contato);
+    box.classList.remove('oculto');
+  }
+
+  function salvarContato(contatoId) {
+    var dados = {
+      nome: document.getElementById('contato-nome').value.trim(),
+      profissao: document.getElementById('contato-profissao').value.trim(),
+      telefone: document.getElementById('contato-telefone').value.trim(),
+      email: document.getElementById('contato-email').value.trim(),
+      principal: document.getElementById('contato-principal').checked
+    };
+    var erroBox = document.getElementById('contato-erro');
+    erroBox.style.display = 'none';
+
+    var proxy = google.script.run
+      .withSuccessHandler(function () { abrirDetalheCliente(CLIENTE_ATUAL.id); })
+      .withFailureHandler(function (erro) {
+        erroBox.textContent = erro.message || 'Erro ao salvar contato.';
+        erroBox.style.display = 'block';
+      });
+
+    if (contatoId) proxy.editarContato(ESTADO.token, contatoId, dados);
+    else proxy.criarContato(ESTADO.token, CLIENTE_ATUAL.id, dados);
+  }
+
+  function confirmarExcluirContato(contatoId) {
+    if (!confirm('Tem certeza que deseja excluir este contato?')) return;
+    google.script.run
+      .withSuccessHandler(function () { abrirDetalheCliente(CLIENTE_ATUAL.id); })
+      .withFailureHandler(mostrarErroGeral)
+      .excluirContato(ESTADO.token, contatoId);
+  }
+</script>

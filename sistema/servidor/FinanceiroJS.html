@@ -1,0 +1,547 @@
+<script>
+  var FIN_ABA_ATIVA = 'resumo';
+  var FIN_PROJETOS_CACHE = [];
+  var FIN_CUSTOS_FIXOS_CACHE = [];
+  var FIN_LANCAMENTOS_CACHE = [];
+  var FIN_FORMAS_PAGAMENTO_CACHE = [];
+
+  function renderizarModuloFinanceiro(conteudo) {
+    conteudo.innerHTML =
+      '<h2>Financeiro</h2>' +
+      '<div class="sub-tabs" id="fin-subtabs">' +
+      '<button class="sub-tab ativo" data-tab="resumo" onclick="mudarAbaFinanceiro_(\'resumo\')">Resumo</button>' +
+      '<button class="sub-tab" data-tab="lancamentos" onclick="mudarAbaFinanceiro_(\'lancamentos\')">Entradas e Saídas</button>' +
+      '<button class="sub-tab" data-tab="medicoes" onclick="mudarAbaFinanceiro_(\'medicoes\')">Medições</button>' +
+      '<button class="sub-tab" data-tab="custosfixos" onclick="mudarAbaFinanceiro_(\'custosfixos\')">Custos Fixos</button>' +
+      '<button class="sub-tab" data-tab="custoprojeto" onclick="mudarAbaFinanceiro_(\'custoprojeto\')">Previsto x Executado</button>' +
+      '<button class="sub-tab" style="background:#e8590c;color:#fff;" onclick="abrirFluxoApp_()">📅 Fluxo de caixa (calendário)</button>' +
+      '</div><div id="fin-subconteudo">Carregando...</div>';
+    mudarAbaFinanceiro_('resumo');
+  }
+
+  function mudarAbaFinanceiro_(aba) {
+    FIN_ABA_ATIVA = aba;
+    Array.prototype.forEach.call(document.querySelectorAll('#fin-subtabs .sub-tab'), function (b) {
+      b.classList.toggle('ativo', b.dataset.tab === aba);
+    });
+    document.getElementById('fin-subconteudo').innerHTML = 'Carregando...';
+    if (aba === 'resumo') carregarResumoFinanceiro_();
+    else if (aba === 'lancamentos') carregarLancamentos_();
+    else if (aba === 'medicoes') carregarProjecaoMedicoes_();
+    else if (aba === 'custosfixos') carregarCustosFixos_();
+    else if (aba === 'custoprojeto') carregarComparativoCustos_();
+  }
+
+  // ---------- Resumo ----------
+
+  function carregarResumoFinanceiro_() {
+    google.script.run
+      .withSuccessHandler(desenharResumoFinanceiro_)
+      .withFailureHandler(mostrarErroGeral)
+      .obterResumoFinanceiro(ESTADO.token);
+  }
+
+  function desenharResumoFinanceiro_(r) {
+    var cartao = function (titulo, valor, cor) {
+      return '<div class="cartao" style="flex:1; min-width:200px;"><p style="margin:0; color:var(--texto-suave); font-size:13px;">' + titulo + '</p>' +
+        '<p style="margin:6px 0 0; font-size:22px; font-weight:bold;' + (cor ? ' color:' + cor + ';' : '') + '">' + formatarMoeda(valor) + '</p></div>';
+    };
+    var html = '<p style="color:var(--texto-suave); font-size:13px; margin-top:0;">Movimento de caixa do mês (já realizado)</p>' +
+      '<div style="display:flex; gap:14px; flex-wrap:wrap; margin-bottom:14px;">' +
+      cartao('Saldo do mês', r.saldoMes, r.saldoMes >= 0 ? 'var(--sucesso)' : 'var(--erro)') +
+      cartao('Receita do mês', r.receitaMes, 'var(--sucesso)') +
+      cartao('Aportes do mês', r.aportesMes) +
+      cartao('Saídas do mês', r.saidasMes, 'var(--erro)') +
+      '</div>' +
+      '<p style="color:var(--texto-suave); font-size:13px;">Compromissos confirmados (ainda não baixados)</p>' +
+      '<div style="display:flex; gap:14px; flex-wrap:wrap; margin-bottom:14px;">' +
+      cartao('Total a Pagar', r.totalAPagar) +
+      cartao('Total a Receber', r.totalAReceber) +
+      cartao('Vencido a Pagar', r.vencidosPagar, r.vencidosPagar > 0 ? 'var(--erro)' : null) +
+      cartao('Vencido a Receber', r.vencidosReceber, r.vencidosReceber > 0 ? 'var(--laranja)' : null) +
+      '</div>' +
+      '<p style="color:var(--texto-suave); font-size:13px;">Previsões (estimativas, ainda não confirmadas)</p>' +
+      '<div style="display:flex; gap:14px; flex-wrap:wrap;">' +
+      cartao('Previsto a Receber', r.previstoEntradas) +
+      cartao('Previsto a Pagar', r.previstoSaidas) +
+      cartao('Saldo a Faturar (projetos)', r.saldoAFaturarProjetos) +
+      '</div>';
+    document.getElementById('fin-subconteudo').innerHTML = html;
+  }
+
+  // ---------- Lançamentos (Entradas e Saídas) ----------
+
+  function carregarLancamentos_() {
+    google.script.run
+      .withSuccessHandler(function (projetos) {
+        FIN_PROJETOS_CACHE = projetos;
+        desenharFiltrosLancamentos_();
+        buscarLancamentos_();
+      })
+      .withFailureHandler(mostrarErroGeral)
+      .listarProjetosParaFinanceiro(ESTADO.token);
+  }
+
+  function desenharFiltrosLancamentos_() {
+    var podeCriar = ESTADO.usuario.permissoes.financeiro.criar;
+    var html = '<div class="cartao">' +
+      '<div style="display:flex; gap:12px; flex-wrap:wrap; align-items:flex-end;">' +
+      '<div><label>Tipo</label><select id="fin-filtro-tipo" onchange="buscarLancamentos_()"><option value="">Todos</option><option value="Entrada">Entradas</option><option value="Saida">Saídas</option></select></div>' +
+      '<div><label>Status</label><select id="fin-filtro-status" onchange="buscarLancamentos_()"><option value="">Todos</option><option value="Previsto">Previstos</option><option value="Aberto">Em aberto</option><option value="Baixado">Baixados</option></select></div>' +
+      '<div><label>Projeto</label><select id="fin-filtro-projeto" onchange="buscarLancamentos_()"><option value="">Todos</option>' +
+      FIN_PROJETOS_CACHE.map(function (p) { return '<option value="' + p.id + '">' + escaparHtml(p.titulo) + '</option>'; }).join('') +
+      '</select></div>' +
+      (podeCriar ? '<button class="botao-primario" style="width:auto;" onclick="abrirNovoLancamento_()">+ Adicionar Conta Manual</button>' : '') +
+      '</div></div>' +
+      '<div id="fin-novo-lancamento"></div>' +
+      '<div id="fin-lista-lancamentos" class="cartao">Carregando...</div>';
+    document.getElementById('fin-subconteudo').innerHTML = html;
+  }
+
+  function buscarLancamentos_() {
+    var filtros = {
+      tipo: document.getElementById('fin-filtro-tipo').value,
+      status: document.getElementById('fin-filtro-status').value,
+      projetoId: document.getElementById('fin-filtro-projeto').value
+    };
+    google.script.run
+      .withSuccessHandler(desenharListaLancamentos_)
+      .withFailureHandler(mostrarErroGeral)
+      .listarLancamentos(ESTADO.token, filtros);
+  }
+
+  function desenharListaLancamentos_(lista) {
+    FIN_LANCAMENTOS_CACHE = lista;
+    var podeEditar = ESTADO.usuario.permissoes.financeiro.editar;
+    var html = '<div style="overflow-x:auto;"><table><thead><tr><th>Tipo</th><th>Categoria</th><th>Descrição</th><th>Projeto</th><th>Vencimento</th><th>Valor</th><th>Status</th>' +
+      (podeEditar ? '<th></th>' : '') + '</tr></thead><tbody>';
+    lista.forEach(function (l) {
+      var corTipo = l.tipo === 'Entrada' ? 'var(--sucesso)' : 'var(--erro)';
+      var rotuloStatus = l.status === 'Baixado' ? (l.tipo === 'Entrada' ? 'Recebido' : 'Pago') :
+        (l.status === 'Previsto' ? 'Previsto' : 'Em aberto');
+      var classeSelo = l.status === 'Baixado' ? 'selo-ativo' : (l.status === 'Previsto' ? 'selo-alerta' : '');
+      html += '<tr>' +
+        '<td style="color:' + corTipo + '; font-weight:bold;">' + l.tipo + '</td>' +
+        '<td>' + escaparHtml(l.categoria) + '</td>' +
+        '<td>' + escaparHtml(l.descricao) + '</td>' +
+        '<td>' + escaparHtml(l.nomeProjeto || '—') + '</td>' +
+        '<td>' + formatarDataBrCliente_(l.dataVencimento) + '</td>' +
+        '<td>' + formatarMoeda(l.valorTotal) + '</td>' +
+        '<td><span class="selo ' + classeSelo + '">' + rotuloStatus + '</span></td>';
+      if (podeEditar) {
+        var acoes = '';
+        if (l.status === 'Previsto') {
+          acoes = '<button class="botao-secundario" onclick="confirmarLancamentoPrevisto_(\'' + l.id + '\')">Confirmar</button> ' +
+            '<button class="botao-secundario" onclick="darBaixaLancamento_(\'' + l.id + '\')">' + (l.tipo === 'Entrada' ? 'Receber' : 'Pagar') + ' direto</button>';
+        } else if (l.status === 'Aberto') {
+          acoes = '<button class="botao-secundario" onclick="darBaixaLancamento_(\'' + l.id + '\')">' + (l.tipo === 'Entrada' ? 'Receber' : 'Pagar') + '</button>';
+        } else {
+          acoes = '<button class="botao-secundario" onclick="reabrirLancamento_(\'' + l.id + '\')">Reabrir</button>';
+        }
+        if (l.origemTipo === 'Manual') {
+          acoes += ' <button class="botao-secundario" onclick="abrirEdicaoLancamento_(\'' + l.id + '\')">Editar</button>' +
+            ' <button class="botao-perigo" onclick="excluirLancamento_(\'' + l.id + '\')">Excluir</button>';
+        }
+        html += '<td style="white-space:nowrap;">' + acoes + '</td>';
+      }
+      html += '</tr>';
+    });
+    if (lista.length === 0) html += '<tr><td colspan="8">Nenhum lançamento encontrado.</td></tr>';
+    html += '</tbody></table></div>';
+    document.getElementById('fin-lista-lancamentos').innerHTML = html;
+  }
+
+  function abrirNovoLancamento_() {
+    var container = document.getElementById('fin-novo-lancamento');
+    if (container.innerHTML) { container.innerHTML = ''; return; }
+    container.innerHTML = '<div class="cartao">' +
+      '<h3 style="margin-top:0;">Adicionar Conta Manual</h3>' +
+      '<div style="display:flex; gap:12px; flex-wrap:wrap;">' +
+      '<div style="flex:1;"><label>Tipo</label><select id="novolanc-tipo" onchange="atualizarCategoriasLancamento_()"><option value="Saida">Saída</option><option value="Entrada">Entrada</option></select></div>' +
+      '<div style="flex:1;"><label>Categoria</label><select id="novolanc-categoria"></select></div>' +
+      '</div>' +
+      '<label>Descrição</label><input type="text" id="novolanc-descricao">' +
+      '<div style="display:flex; gap:12px; flex-wrap:wrap;">' +
+      '<div style="flex:1;"><label>Fornecedor/Cliente</label><input type="text" id="novolanc-fornecedorcliente"></div>' +
+      '<div style="flex:1;"><label>Projeto (opcional)</label><select id="novolanc-projeto"><option value="">—</option>' +
+      FIN_PROJETOS_CACHE.map(function (p) { return '<option value="' + p.id + '">' + escaparHtml(p.titulo) + '</option>'; }).join('') +
+      '</select></div>' +
+      '</div>' +
+      '<label>Valor Total</label><input type="number" id="novolanc-valor" min="0" step="0.01">' +
+      '<label>Situação</label><select id="novolanc-situacao" onchange="alternarSituacaoLancamento_()">' +
+      '<option value="previsto">Previsto (estimativa, ainda não é compromisso confirmado)</option>' +
+      '<option value="aberto" selected>Confirmado — em aberto (vai acontecer, ainda não foi pago/recebido)</option>' +
+      '<option value="pago">Já realizado (pago/recebido)</option>' +
+      '</select>' +
+      '<div id="novolanc-bloco-previsto" style="display:none;"><label>Data prevista</label><input type="date" id="novolanc-dataprevista"></div>' +
+      '<div id="novolanc-bloco-provisionar" style="display:flex; gap:12px; flex-wrap:wrap;">' +
+      '<div style="flex:1;"><label>Vencimento (1ª parcela, se parcelado)</label><input type="date" id="novolanc-vencimento"></div>' +
+      '<div style="flex:1;"><label>Número de Parcelas</label><input type="number" id="novolanc-parcelas" min="1" step="1" value="1"></div>' +
+      '</div>' +
+      '<div id="novolanc-bloco-pago" style="display:none;"><label>Data do Pagamento/Recebimento</label><input type="date" id="novolanc-datapagamento"></div>' +
+      '<div id="novolanc-erro" class="mensagem-erro"></div>' +
+      '<button class="botao-primario" style="width:auto;" onclick="salvarNovoLancamento_()">Salvar</button>' +
+      '</div>';
+    atualizarCategoriasLancamento_();
+  }
+
+  function alternarSituacaoLancamento_() {
+    var situacao = document.getElementById('novolanc-situacao').value;
+    document.getElementById('novolanc-bloco-previsto').style.display = situacao === 'previsto' ? '' : 'none';
+    document.getElementById('novolanc-bloco-provisionar').style.display = situacao === 'aberto' ? '' : 'none';
+    document.getElementById('novolanc-bloco-pago').style.display = situacao === 'pago' ? '' : 'none';
+  }
+
+  // Aporte/Retirada/Pró-labore de sócio têm tela própria (módulo Sócios) — não aparecem aqui
+  // pra não abrir dois jeitos diferentes de registrar a mesma coisa.
+  function atualizarCategoriasLancamento_() {
+    var tipo = document.getElementById('novolanc-tipo').value;
+    var categorias = tipo === 'Entrada'
+      ? ['Receita Projeto', 'Outro']
+      : ['Compra Projeto', 'Custo Fixo', 'Combustível', 'Visita Técnica', 'EPI', 'Material', 'Outro'];
+    document.getElementById('novolanc-categoria').innerHTML = categorias.map(function (c) { return '<option value="' + c + '">' + c + '</option>'; }).join('');
+  }
+
+  function salvarNovoLancamento_() {
+    var erroBox = document.getElementById('novolanc-erro');
+    erroBox.style.display = 'none';
+    var situacao = document.getElementById('novolanc-situacao').value;
+    var numeroParcelas = situacao === 'aberto' ? (Number(document.getElementById('novolanc-parcelas').value) || 1) : 1;
+    var dados = {
+      tipo: document.getElementById('novolanc-tipo').value,
+      categoria: document.getElementById('novolanc-categoria').value,
+      descricao: document.getElementById('novolanc-descricao').value.trim(),
+      fornecedorCliente: document.getElementById('novolanc-fornecedorcliente').value.trim(),
+      projetoId: document.getElementById('novolanc-projeto').value,
+      valorTotal: document.getElementById('novolanc-valor').value,
+      situacao: situacao,
+      dataVencimento: situacao === 'previsto' ? document.getElementById('novolanc-dataprevista').value : document.getElementById('novolanc-vencimento').value,
+      dataPagamento: document.getElementById('novolanc-datapagamento').value,
+      numeroParcelas: numeroParcelas
+    };
+    var mensagemSucesso = situacao === 'pago' ? 'Pagamento registrado.' : (situacao === 'previsto' ? 'Previsão criada.' : (numeroParcelas > 1 ? numeroParcelas + ' parcelas criadas.' : 'Lançamento criado.'));
+    google.script.run
+      .withSuccessHandler(function () { mostrarAviso(mensagemSucesso, 'sucesso'); carregarLancamentos_(); })
+      .withFailureHandler(function (erro) {
+        erroBox.textContent = erro.message || 'Erro ao salvar.';
+        erroBox.style.display = 'block';
+        erroBox.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      })
+      .criarLancamento(ESTADO.token, dados);
+  }
+
+  function abrirEdicaoLancamento_(id) {
+    var l = FIN_LANCAMENTOS_CACHE.filter(function (x) { return x.id === id; })[0];
+    if (!l) return;
+    var categorias = l.tipo === 'Entrada'
+      ? ['Receita Projeto', 'Outro']
+      : ['Compra Projeto', 'Custo Fixo', 'Combustível', 'Visita Técnica', 'EPI', 'Material', 'Outro'];
+    if (categorias.indexOf(l.categoria) === -1) categorias = categorias.concat([l.categoria]);
+    var container = document.getElementById('fin-novo-lancamento');
+    container.innerHTML = '<div class="cartao">' +
+      '<h3 style="margin-top:0;">Editar Lançamento (' + l.tipo + ')</h3>' +
+      '<div style="display:flex; gap:12px; flex-wrap:wrap;">' +
+      '<div style="flex:1;"><label>Categoria</label><select id="editlanc-categoria">' +
+      categorias.map(function (c) { return '<option value="' + c + '"' + (c === l.categoria ? ' selected' : '') + '>' + escaparHtml(c) + '</option>'; }).join('') +
+      '</select></div>' +
+      '</div>' +
+      '<label>Descrição</label><input type="text" id="editlanc-descricao" value="' + escaparHtml(l.descricao) + '">' +
+      '<div style="display:flex; gap:12px; flex-wrap:wrap;">' +
+      '<div style="flex:1;"><label>Fornecedor/Cliente</label><input type="text" id="editlanc-fornecedorcliente" value="' + escaparHtml(l.fornecedorCliente || '') + '"></div>' +
+      '<div style="flex:1;"><label>Projeto (opcional)</label><select id="editlanc-projeto"><option value="">—</option>' +
+      FIN_PROJETOS_CACHE.map(function (p) { return '<option value="' + p.id + '"' + (p.id === l.projetoId ? ' selected' : '') + '>' + escaparHtml(p.titulo) + '</option>'; }).join('') +
+      '</select></div>' +
+      '</div>' +
+      '<label>Valor Total</label><input type="number" id="editlanc-valor" min="0" step="0.01" value="' + l.valorTotal + '">' +
+      '<div id="editlanc-erro" class="mensagem-erro"></div>' +
+      '<button class="botao-primario" style="width:auto;" onclick="salvarEdicaoLancamento_(\'' + id + '\')">Salvar</button> ' +
+      '<button class="botao-secundario" style="width:auto;" onclick="document.getElementById(\'fin-novo-lancamento\').innerHTML=\'\';">Cancelar</button>' +
+      '</div>';
+    container.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
+
+  function salvarEdicaoLancamento_(id) {
+    var erroBox = document.getElementById('editlanc-erro');
+    erroBox.style.display = 'none';
+    var dados = {
+      categoria: document.getElementById('editlanc-categoria').value,
+      descricao: document.getElementById('editlanc-descricao').value.trim(),
+      fornecedorCliente: document.getElementById('editlanc-fornecedorcliente').value.trim(),
+      projetoId: document.getElementById('editlanc-projeto').value,
+      valorTotal: document.getElementById('editlanc-valor').value
+    };
+    google.script.run
+      .withSuccessHandler(function () {
+        mostrarAviso('Lançamento atualizado.', 'sucesso');
+        document.getElementById('fin-novo-lancamento').innerHTML = '';
+        buscarLancamentos_();
+      })
+      .withFailureHandler(function (erro) {
+        erroBox.textContent = erro.message || 'Erro ao salvar.';
+        erroBox.style.display = 'block';
+      })
+      .editarLancamento(ESTADO.token, id, dados);
+  }
+
+  function confirmarLancamentoPrevisto_(id) {
+    google.script.run
+      .withSuccessHandler(function () { mostrarAviso('Previsão confirmada — agora está em aberto.', 'sucesso'); buscarLancamentos_(); })
+      .withFailureHandler(mostrarErroGeral)
+      .confirmarLancamentoPrevisto(ESTADO.token, id);
+  }
+
+  function darBaixaLancamento_(id) {
+    google.script.run
+      .withSuccessHandler(function () { mostrarAviso('Baixa registrada.', 'sucesso'); buscarLancamentos_(); })
+      .withFailureHandler(mostrarErroGeral)
+      .darBaixaLancamento(ESTADO.token, id, new Date().toISOString().slice(0, 10));
+  }
+
+  function reabrirLancamento_(id) {
+    google.script.run
+      .withSuccessHandler(function () { mostrarAviso('Lançamento reaberto.', 'sucesso'); buscarLancamentos_(); })
+      .withFailureHandler(mostrarErroGeral)
+      .reabrirLancamento(ESTADO.token, id);
+  }
+
+  function excluirLancamento_(id) {
+    if (!confirm('Excluir este lançamento?')) return;
+    google.script.run
+      .withSuccessHandler(function () { mostrarAviso('Lançamento excluído.', 'sucesso'); buscarLancamentos_(); })
+      .withFailureHandler(mostrarErroGeral)
+      .excluirLancamento(ESTADO.token, id);
+  }
+
+  // ---------- Custos Fixos ----------
+
+  function carregarCustosFixos_() {
+    google.script.run
+      .withSuccessHandler(desenharCustosFixos_)
+      .withFailureHandler(mostrarErroGeral)
+      .listarCustosFixos(ESTADO.token);
+  }
+
+  function desenharCustosFixos_(lista) {
+    FIN_CUSTOS_FIXOS_CACHE = lista;
+    var podeCriar = ESTADO.usuario.permissoes.financeiro.criar;
+    var mesAtual = new Date().toISOString().slice(0, 7);
+
+    var html = '';
+    if (podeCriar) {
+      html += '<div class="cartao"><div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">' +
+        '<button class="botao-primario" style="width:auto;" onclick="abrirNovoCustoFixo_()">+ Novo Custo Fixo</button>' +
+        '<div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;"><label style="margin:0;">Lançar custos fixos do mês</label>' +
+        '<input type="month" id="custofixo-mes" value="' + mesAtual + '" style="margin:0; width:auto;">' +
+        '<button class="botao-secundario" onclick="lancarCustosFixosDoMes_()">Lançar</button></div>' +
+        '</div><div id="custofixo-form"></div></div>';
+    }
+
+    html += '<div class="cartao"><div style="overflow-x:auto;"><table><thead><tr><th>Nome</th><th>Categoria</th><th>Valor Mensal</th><th>Dia Vencimento</th><th>Status</th>' +
+      (podeCriar ? '<th></th>' : '') + '</tr></thead><tbody>';
+    lista.forEach(function (c) {
+      html += '<tr>' +
+        '<td>' + escaparHtml(c.nome) + '</td>' +
+        '<td>' + escaparHtml(c.categoria) + '</td>' +
+        '<td>' + formatarMoeda(c.valorMensal) + '</td>' +
+        '<td>Todo dia ' + c.diaVencimento + '</td>' +
+        '<td><span class="selo ' + (c.ativo ? 'selo-ativo' : 'selo-inativo') + '">' + (c.ativo ? 'Ativo' : 'Inativo') + '</span></td>';
+      if (podeCriar) {
+        html += '<td style="white-space:nowrap;"><button class="botao-secundario" onclick="editarCustoFixoClick_(\'' + c.id + '\')">Editar</button> ' +
+          '<button class="' + (c.ativo ? 'botao-perigo' : 'botao-primario') + '" style="width:auto;" onclick="alternarStatusCustoFixo_(\'' + c.id + '\', ' + (!c.ativo) + ')">' +
+          (c.ativo ? 'Desativar' : 'Ativar') + '</button></td>';
+      }
+      html += '</tr>';
+    });
+    if (lista.length === 0) html += '<tr><td colspan="6">Nenhum custo fixo cadastrado.</td></tr>';
+    html += '</tbody></table></div></div>';
+
+    document.getElementById('fin-subconteudo').innerHTML = html;
+  }
+
+  function abrirNovoCustoFixo_(custoFixo) {
+    var editando = !!custoFixo;
+    var v = editando ? custoFixo : { nome: '', categoria: '', valorMensal: '', diaVencimento: 10 };
+    var container = document.getElementById('custofixo-form');
+    container.innerHTML = '<div class="cartao" style="background:#f4f6f8;">' +
+      '<h3 style="margin-top:0;">' + (editando ? 'Editar' : 'Novo') + ' Custo Fixo</h3>' +
+      '<label>Nome</label><input type="text" id="cf-nome" value="' + escaparHtml(v.nome) + '">' +
+      '<div style="display:flex; gap:12px; flex-wrap:wrap;">' +
+      '<div style="flex:1;"><label>Categoria</label><input type="text" id="cf-categoria" value="' + escaparHtml(v.categoria) + '" placeholder="Ex: Aluguel, Software, Contabilidade"></div>' +
+      '<div style="flex:1;"><label>Valor Mensal</label><input type="number" id="cf-valor" min="0" step="0.01" value="' + v.valorMensal + '"></div>' +
+      '<div style="flex:1;"><label>Dia de Vencimento</label><input type="number" id="cf-dia" min="1" max="28" value="' + v.diaVencimento + '"></div>' +
+      '</div>' +
+      '<div id="cf-erro" class="mensagem-erro"></div>' +
+      '<button class="botao-primario" style="width:auto;" onclick="salvarCustoFixo_(' + (editando ? '\'' + custoFixo.id + '\'' : 'null') + ')">Salvar</button> ' +
+      '<button class="botao-secundario" onclick="document.getElementById(\'custofixo-form\').innerHTML=\'\'">Cancelar</button>' +
+      '</div>';
+  }
+
+  function editarCustoFixoClick_(id) {
+    var custoFixo = FIN_CUSTOS_FIXOS_CACHE.filter(function (c) { return c.id === id; })[0];
+    abrirNovoCustoFixo_(custoFixo);
+  }
+
+  function salvarCustoFixo_(custoFixoId) {
+    var erroBox = document.getElementById('cf-erro');
+    erroBox.style.display = 'none';
+    var dados = {
+      nome: document.getElementById('cf-nome').value.trim(),
+      categoria: document.getElementById('cf-categoria').value.trim(),
+      valorMensal: document.getElementById('cf-valor').value,
+      diaVencimento: document.getElementById('cf-dia').value
+    };
+    var chamada = google.script.run
+      .withSuccessHandler(function () { mostrarAviso('Custo fixo salvo.', 'sucesso'); carregarCustosFixos_(); })
+      .withFailureHandler(function (erro) {
+        erroBox.textContent = erro.message || 'Erro ao salvar.';
+        erroBox.style.display = 'block';
+      });
+    if (custoFixoId) chamada.editarCustoFixo(ESTADO.token, custoFixoId, dados);
+    else chamada.criarCustoFixo(ESTADO.token, dados);
+  }
+
+  function alternarStatusCustoFixo_(id, ativo) {
+    google.script.run
+      .withSuccessHandler(function () { mostrarAviso('Status atualizado.', 'sucesso'); carregarCustosFixos_(); })
+      .withFailureHandler(mostrarErroGeral)
+      .alternarStatusCustoFixo(ESTADO.token, id, ativo);
+  }
+
+  function lancarCustosFixosDoMes_() {
+    var mes = document.getElementById('custofixo-mes').value;
+    if (!mes) return;
+    google.script.run
+      .withSuccessHandler(function (res) { mostrarAviso(res.quantidade + ' custo(s) fixo(s) lançado(s) para ' + mes + '.', 'sucesso'); carregarCustosFixos_(); })
+      .withFailureHandler(mostrarErroGeral)
+      .lancarCustosFixosDoMes(ESTADO.token, mes);
+  }
+
+  // ---------- Projeção de Medições ----------
+
+  function carregarProjecaoMedicoes_() {
+    var pendentes = 2, lista = null;
+    function pronto() { if (--pendentes === 0) desenharProjecaoMedicoes_(lista); }
+    google.script.run.withSuccessHandler(function (r) { lista = r; pronto(); }).withFailureHandler(mostrarErroGeral).listarProjecaoMedicoes(ESTADO.token);
+    google.script.run.withSuccessHandler(function (r) { FIN_FORMAS_PAGAMENTO_CACHE = r; pronto(); }).withFailureHandler(mostrarErroGeral).listarFormasPagamento(ESTADO.token);
+  }
+
+  function classeSeloStatusMedicaoCliente_(status) {
+    if (status === 'Paga') return 'selo-ativo';
+    if (status === 'Aprovada') return 'selo-prospecto';
+    return 'selo-alerta';
+  }
+
+  function rotuloStatusRecebimentoCliente_(status) {
+    if (status === 'Baixado') return 'Recebido';
+    if (status === 'Aberto') return 'Aguardando';
+    return 'Ainda não gerado';
+  }
+
+  function classeSeloStatusRecebimentoCliente_(status) {
+    if (status === 'Baixado') return 'selo-ativo';
+    if (status === 'Aberto') return 'selo-alerta';
+    return '';
+  }
+
+  function desenharProjecaoMedicoes_(lista) {
+    var podeEditar = ESTADO.usuario.permissoes.financeiro.editar;
+    var opcoesFormaBase = '<option value="">—</option>' + FIN_FORMAS_PAGAMENTO_CACHE.map(function (f) { return '<option value="' + f + '">' + f + '</option>'; }).join('');
+
+    var html = '<div class="cartao"><p style="color:var(--texto-suave); font-size:13px; margin-top:0;">' +
+      'Toda medição Enviada, Aprovada ou Paga (Rascunho ainda não é um compromisso real). "Recebimento" reflete a conta a receber de verdade — só existe depois que a medição vira Aprovada; até lá, a previsão aqui é só o combinado com o cliente.</p>' +
+      '<div style="overflow-x:auto;"><table><thead><tr><th>Obra</th><th>Nº</th><th>Status</th><th>Valor</th><th>Nota Fiscal</th><th>Forma de Pagamento</th><th>Previsão</th><th>Recebimento</th></tr></thead><tbody>';
+
+    lista.forEach(function (m) {
+      var opcoesForma = m.formaPagamento
+        ? opcoesFormaBase.replace('value="' + m.formaPagamento + '"', 'value="' + m.formaPagamento + '" selected')
+        : opcoesFormaBase.replace('value=""', 'value="" selected');
+      html += '<tr>' +
+        '<td>' + escaparHtml(m.nomeProjeto) + '</td>' +
+        '<td>' + m.numero + '</td>' +
+        '<td><span class="selo ' + classeSeloStatusMedicaoCliente_(m.status) + '">' + escaparHtml(m.status) + '</span></td>' +
+        '<td>' + formatarMoeda(m.valorFinal) + '</td>' +
+        '<td>' + (podeEditar
+          ? '<input type="checkbox" ' + (m.notaFiscalEmitida ? 'checked' : '') + ' onchange="alternarNotaFiscalMedicao_(\'' + m.id + '\', this.checked)">'
+          : (m.notaFiscalEmitida ? '<span class="selo selo-ativo">Emitida</span>' : '<span class="selo selo-inativo">Pendente</span>')) + '</td>' +
+        '<td>' + (podeEditar
+          ? '<select style="margin:0; min-height:36px;" id="med-forma-' + m.id + '" onchange="salvarFaturamentoMedicao_(\'' + m.id + '\')">' + opcoesForma + '</select>'
+          : escaparHtml(m.formaPagamento || '—')) + '</td>' +
+        '<td>' + (podeEditar
+          ? '<input type="date" style="margin:0; min-height:36px;" id="med-previsao-' + m.id + '" value="' + (m.previsaoRecebimento || '') + '" onchange="salvarFaturamentoMedicao_(\'' + m.id + '\')">'
+          : formatarDataBrCliente_(m.previsaoRecebimento)) + '</td>' +
+        '<td><span class="selo ' + classeSeloStatusRecebimentoCliente_(m.statusRecebimento) + '">' + rotuloStatusRecebimentoCliente_(m.statusRecebimento) + '</span></td>' +
+        '</tr>';
+    });
+    if (lista.length === 0) html += '<tr><td colspan="8">Nenhuma medição enviada, aprovada ou paga ainda.</td></tr>';
+    html += '</tbody></table></div></div>';
+
+    document.getElementById('fin-subconteudo').innerHTML = html;
+  }
+
+  function alternarNotaFiscalMedicao_(id, emitida) {
+    google.script.run
+      .withSuccessHandler(function () { mostrarAviso('Nota fiscal atualizada.', 'sucesso'); })
+      .withFailureHandler(mostrarErroGeral)
+      .alternarNotaFiscalMedicao(ESTADO.token, id, emitida);
+  }
+
+  function salvarFaturamentoMedicao_(id) {
+    var dados = {
+      formaPagamento: document.getElementById('med-forma-' + id).value,
+      previsaoRecebimento: document.getElementById('med-previsao-' + id).value
+    };
+    google.script.run
+      .withSuccessHandler(function () { mostrarAviso('Faturamento atualizado.', 'sucesso'); carregarProjecaoMedicoes_(); })
+      .withFailureHandler(mostrarErroGeral)
+      .atualizarFaturamentoMedicao(ESTADO.token, id, dados);
+  }
+
+  // ---------- Custo Previsto x Executado por Projeto ----------
+
+  function carregarComparativoCustos_() {
+    google.script.run
+      .withSuccessHandler(desenharComparativoCustos_)
+      .withFailureHandler(mostrarErroGeral)
+      .listarComparativoCustosProjetos(ESTADO.token);
+  }
+
+  function desenharComparativoCustos_(lista) {
+    var html = '<div class="cartao"><h3 style="margin-top:0;">Previsto x Executado por Projeto</h3>' +
+      '<p style="color:var(--texto-suave); font-size:13px; margin-top:-6px;">Receita: valor contratado no orçamento x já faturado (medições aprovadas) x saldo que ainda falta faturar. Custo: previsto no orçamento x já executado (mão de obra + compras).</p>' +
+      '<div style="overflow-x:auto;"><table><thead><tr><th>Projeto</th><th>Status</th>' +
+      '<th>Contratado</th><th>Faturado</th><th>Saldo a Faturar</th>' +
+      '<th>Custo Previsto</th><th>Mão de Obra</th><th>Compras</th><th>Custo Executado</th><th>% Consumido</th></tr></thead><tbody>';
+    lista.forEach(function (p) {
+      var cor = p.percentualConsumido > 100 ? 'var(--erro)' : (p.percentualConsumido > 85 ? 'var(--laranja)' : 'var(--sucesso)');
+      var detalheMaoDeObra = [
+        p.custoMaoDeObraPropria > 0 ? 'própria ' + formatarMoeda(p.custoMaoDeObraPropria) : '',
+        p.custoMaoDeObraTerceirizada > 0 ? 'terceirizado ' + formatarMoeda(p.custoMaoDeObraTerceirizada) : '',
+        p.custoMaoDeObraSocio > 0 ? 'sócio ' + formatarMoeda(p.custoMaoDeObraSocio) : ''
+      ].filter(function (s) { return s; }).join(' · ');
+      html += '<tr>' +
+        '<td>' + escaparHtml(p.titulo) + '</td>' +
+        '<td><span class="selo">' + escaparHtml(p.status) + '</span></td>' +
+        '<td>' + formatarMoeda(p.valorContratado) + '</td>' +
+        '<td>' + formatarMoeda(p.faturado) + '</td>' +
+        '<td><strong>' + formatarMoeda(p.saldoAFaturar) + '</strong></td>' +
+        '<td>' + formatarMoeda(p.custoPrevisto) + '</td>' +
+        '<td>' + formatarMoeda(p.custoMaoDeObra) +
+        (detalheMaoDeObra ? '<br><span style="color:var(--texto-suave); font-size:11px;">' + detalheMaoDeObra + '</span>' : '') + '</td>' +
+        '<td>' + formatarMoeda(p.custoCompras) + '</td>' +
+        '<td><strong>' + formatarMoeda(p.custoExecutado) + '</strong></td>' +
+        '<td style="color:' + cor + '; font-weight:bold;">' + p.percentualConsumido + '%</td>' +
+        '</tr>';
+    });
+    if (lista.length === 0) html += '<tr><td colspan="10">Nenhum projeto encontrado.</td></tr>';
+    html += '</tbody></table></div></div>';
+    document.getElementById('fin-subconteudo').innerHTML = html;
+  }
+
+function abrirFluxoApp_() {
+  var w = window.open('', '_blank');
+  if (w) w.document.write('<p style="font-family:sans-serif;padding:20px">Abrindo o fluxo de caixa...</p>');
+  google.script.run.withSuccessHandler(function (r) { if (w) w.location = r.url; else window.open(r.url, '_blank'); })
+    .withFailureHandler(function (e) { if (w) w.close(); alert(e.message || e); })
+    .gerarLinkFluxo(ESTADO.token);
+}
+</script>

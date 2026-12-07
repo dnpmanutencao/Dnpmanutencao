@@ -1,0 +1,698 @@
+<script>
+  var ESTADO = {
+    token: null,
+    usuario: null
+  };
+
+  var NOMES_MODULOS = {
+    crm: 'Funil de Vendas',
+    orcamentos: 'Orçamentos',
+    projetos: 'Projetos',
+    requisicoes: 'Requisições',
+    financeiro: 'Financeiro',
+    socios: 'Sócios',
+    rh: 'RH',
+    usuarios: 'Usuários',
+    epi: 'EPI / Treinamentos',
+    frequencia: 'Frequência',
+    inspecoes: 'Inspeções'
+  };
+
+  var ORDEM_MODULOS = ['crm', 'orcamentos', 'inspecoes', 'projetos', 'requisicoes', 'financeiro', 'socios', 'rh', 'frequencia', 'epi', 'usuarios'];
+
+  // Trava automaticamente o botão que disparou uma chamada ao servidor até a resposta
+  // voltar (sucesso ou erro), evitando duplo clique/duplo envio em qualquer ação do sistema.
+  (function protegerContraDuploClique_() {
+    var origWithSuccess = google.script.run.withSuccessHandler;
+    var origWithFailure = google.script.run.withFailureHandler;
+    var TIMEOUT_TRAVA_MS = 30000;
+    var temporizadores = new WeakMap();
+
+    function botaoAtivo_() {
+      var el = document.activeElement;
+      return (el && el.tagName === 'BUTTON') ? el : null;
+    }
+
+    // Se o servidor nunca responder (sucesso ou erro) — conexão instável, operação
+    // travada no Apps Script etc. — o botão não pode ficar preso em "processando" para
+    // sempre: depois do timeout, destrava sozinho e avisa o usuário.
+    function travar_(botao) {
+      if (!botao) return;
+      botao.disabled = true;
+      botao.classList.add('processando');
+      if (temporizadores.has(botao)) clearTimeout(temporizadores.get(botao));
+      temporizadores.set(botao, setTimeout(function () {
+        destravar_(botao);
+        if (typeof mostrarAviso === 'function') {
+          mostrarAviso('A operação demorou demais e foi cancelada. Verifique sua conexão e tente novamente.', 'erro');
+        }
+      }, TIMEOUT_TRAVA_MS));
+    }
+
+    function destravar_(botao) {
+      if (!botao) return;
+      botao.disabled = false;
+      botao.classList.remove('processando');
+      if (temporizadores.has(botao)) {
+        clearTimeout(temporizadores.get(botao));
+        temporizadores.delete(botao);
+      }
+    }
+
+    google.script.run.withSuccessHandler = function (callback) {
+      var botao = botaoAtivo_();
+      travar_(botao);
+      return origWithSuccess.call(this, function () {
+        destravar_(botao);
+        if (callback) callback.apply(this, arguments);
+      });
+    };
+
+    google.script.run.withFailureHandler = function (callback) {
+      var botao = botaoAtivo_();
+      travar_(botao);
+      return origWithFailure.call(this, function () {
+        destravar_(botao);
+        if (callback) callback.apply(this, arguments);
+      });
+    };
+  })();
+
+  document.addEventListener('DOMContentLoaded', function () {
+    document.getElementById('form-login').addEventListener('submit', tratarLogin);
+    document.getElementById('botao-logout').addEventListener('click', tratarLogout);
+
+    if (window.DNP_LINK) { // entrada direta vinda do app DNP Campo (sócios)
+      google.script.run.withSuccessHandler(function (r) {
+        if (r && r.valido) { localStorage.setItem('dnp_token', r.token); iniciarSessao(r.token, r.usuario); return; }
+        var ts = localStorage.getItem('dnp_token');
+        if (ts) google.script.run.withSuccessHandler(function (x) { if (x && x.valido) iniciarSessao(ts, x.usuario); }).validarSessao(ts);
+      }).trocarCodigoLink(window.DNP_LINK);
+      return;
+    }
+    var tokenSalvo = localStorage.getItem('dnp_token');
+    if (tokenSalvo) {
+      google.script.run
+        .withSuccessHandler(function (resultado) {
+          if (resultado.valido) {
+            iniciarSessao(tokenSalvo, resultado.usuario);
+          } else {
+            localStorage.removeItem('dnp_token');
+          }
+        })
+        .withFailureHandler(function () { localStorage.removeItem('dnp_token'); })
+        .validarSessao(tokenSalvo);
+    }
+  });
+
+  function tratarLogin(ev) {
+    ev.preventDefault();
+    var email = document.getElementById('campo-email').value.trim();
+    var senha = document.getElementById('campo-senha').value;
+    var botao = ev.target.querySelector('button');
+    var msgErro = document.getElementById('login-erro');
+
+    msgErro.style.display = 'none';
+    botao.disabled = true;
+    botao.textContent = 'Entrando...';
+
+    google.script.run
+      .withSuccessHandler(function (resultado) {
+        botao.disabled = false;
+        botao.textContent = 'Entrar';
+        if (!resultado.sucesso) {
+          msgErro.textContent = resultado.mensagem;
+          msgErro.style.display = 'block';
+          return;
+        }
+        localStorage.setItem('dnp_token', resultado.token);
+        iniciarSessao(resultado.token, resultado.usuario);
+      })
+      .withFailureHandler(function (erro) {
+        botao.disabled = false;
+        botao.textContent = 'Entrar';
+        msgErro.textContent = erro.message || 'Erro ao entrar. Tente novamente.';
+        msgErro.style.display = 'block';
+      })
+      .login(email, senha);
+  }
+
+  function iniciarSessao(token, usuario) {
+    ESTADO.token = token;
+    ESTADO.usuario = usuario;
+    if (usuario.permissoes) usuario.permissoes.inspecoes = usuario.permissoes.orcamentos;
+
+    document.getElementById('tela-login').style.display = 'none';
+    document.getElementById('app').style.display = 'block';
+    document.getElementById('nome-usuario-topo').textContent = usuario.nome;
+
+    montarMenu();
+    var primeiroModulo = ORDEM_MODULOS.filter(function (m) { return usuario.permissoes[m] && usuario.permissoes[m].ver; })[0];
+    abrirModulo(primeiroModulo || 'crm');
+  }
+
+  var ICONES_MODULOS = {
+    inspecoes: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>',
+    crm: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"></polygon></svg>',
+    orcamentos: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line></svg>',
+    projetos: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>',
+    requisicoes: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="2" width="8" height="4" rx="1" ry="1"></rect><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"></path></svg>',
+    financeiro: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="1" x2="12" y2="23"></line><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"></path></svg>',
+    socios: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="20" height="14" rx="2" ry="2"></rect><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"></path></svg>',
+    rh: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M23 21v-2a4 4 0 0 0-3-3.87"></path><path d="M16 3.13a4 4 0 0 1 0 7.75"></path></svg>',
+    frequencia: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>',
+    usuarios: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path><circle cx="12" cy="7" r="4"></circle></svg>'
+  };
+
+  function montarMenu() {
+    var nav = document.getElementById('menu-nav');
+    nav.innerHTML = '';
+    ORDEM_MODULOS.forEach(function (chave) {
+      var pode = ESTADO.usuario.permissoes[chave] && ESTADO.usuario.permissoes[chave].ver;
+      if (!pode) return;
+      var btn = document.createElement('button');
+      btn.innerHTML = ICONES_MODULOS[chave] || '';
+      var rotulo = document.createElement('span');
+      rotulo.textContent = NOMES_MODULOS[chave];
+      btn.appendChild(rotulo);
+      btn.dataset.modulo = chave;
+      btn.addEventListener('click', function () { abrirModulo(chave); fecharMenuMobile(); });
+      nav.appendChild(btn);
+    });
+  }
+
+  function alternarMenuMobile() {
+    document.getElementById('barra-lateral').classList.toggle('aberta');
+    document.getElementById('overlay-menu').classList.toggle('visivel');
+  }
+
+  function fecharMenuMobile() {
+    document.getElementById('barra-lateral').classList.remove('aberta');
+    document.getElementById('overlay-menu').classList.remove('visivel');
+  }
+
+  function abrirModulo(chave) {
+    Array.prototype.forEach.call(document.querySelectorAll('#menu-nav button'), function (b) {
+      b.classList.toggle('ativo', b.dataset.modulo === chave);
+    });
+
+    var conteudo = document.getElementById('conteudo-modulo');
+    if (chave === 'usuarios') {
+      renderizarModuloUsuarios(conteudo);
+    } else if (chave === 'crm') {
+      renderizarModuloCRM(conteudo);
+    } else if (chave === 'orcamentos') {
+      renderizarModuloOrcamentos(conteudo);
+    } else if (chave === 'inspecoes') {
+      renderizarModuloInspecoes(conteudo);
+    } else if (chave === 'projetos') {
+      renderizarModuloProjetos(conteudo);
+    } else if (chave === 'requisicoes') {
+      renderizarModuloRequisicoes(conteudo);
+    } else if (chave === 'rh') {
+      renderizarModuloRH(conteudo);
+    } else if (chave === 'financeiro') {
+      renderizarModuloFinanceiro(conteudo);
+    } else if (chave === 'socios') {
+      renderizarModuloSocios(conteudo);
+    } else if (chave === 'frequencia') {
+      renderizarModuloFrequencia(conteudo);
+    } else if (chave === 'epi') {
+      renderizarModuloEpi(conteudo);
+    } else {
+      conteudo.innerHTML =
+        '<h2>' + NOMES_MODULOS[chave] + '</h2>' +
+        '<div class="cartao placeholder-modulo">Este módulo ainda será construído na próxima etapa do sistema.</div>';
+    }
+  }
+
+  function tratarLogout() {
+    google.script.run.logout(ESTADO.token);
+    localStorage.removeItem('dnp_token');
+    ESTADO.token = null;
+    ESTADO.usuario = null;
+    document.getElementById('app').style.display = 'none';
+    document.getElementById('tela-login').style.display = 'flex';
+    document.getElementById('campo-senha').value = '';
+  }
+
+  // ---------- Módulo Usuários ----------
+
+  function renderizarModuloUsuarios(conteudo) {
+    conteudo.innerHTML =
+      '<h2>Usuários</h2>' +
+      '<div class="sub-tabs" id="usu-subtabs">' +
+      '<button class="sub-tab ativo" data-tab="usuarios" onclick="mudarAbaUsuarios(\'usuarios\')">Usuários</button>' +
+      '<button class="sub-tab" data-tab="empresa" onclick="mudarAbaUsuarios(\'empresa\')">Empresa</button>' +
+      '</div>' +
+      '<div id="usu-subconteudo"><div id="usuarios-corpo">Carregando...</div></div>';
+    mudarAbaUsuarios('usuarios');
+  }
+
+  function mudarAbaUsuarios(aba) {
+    Array.prototype.forEach.call(document.querySelectorAll('#usu-subtabs .sub-tab'), function (b) {
+      b.classList.toggle('ativo', b.dataset.tab === aba);
+    });
+    if (aba === 'usuarios') {
+      document.getElementById('usu-subconteudo').innerHTML = '<div id="usuarios-corpo">Carregando...</div>';
+      carregarListaUsuarios();
+    } else {
+      renderizarModuloEmpresa();
+    }
+  }
+
+  function carregarListaUsuarios() {
+    var usuariosCarregados = null, perfisCarregados = null, pendentes = 2;
+    function pronto() { if (--pendentes === 0) desenharUsuarios(usuariosCarregados, perfisCarregados); }
+    google.script.run.withSuccessHandler(function (r) { usuariosCarregados = r; pronto(); }).withFailureHandler(mostrarErroGeral).listarUsuarios(ESTADO.token);
+    google.script.run.withSuccessHandler(function (r) { perfisCarregados = r; pronto(); }).withFailureHandler(mostrarErroGeral).listarPerfis(ESTADO.token);
+  }
+
+  function desenharUsuarios(usuarios, perfis) {
+    var mapaPerfis = {};
+    perfis.forEach(function (p) { mapaPerfis[p.id] = p.nome; });
+
+    var podeCriar = ESTADO.usuario.permissoes.usuarios.criar;
+    var podeEditar = ESTADO.usuario.permissoes.usuarios.editar;
+
+    var html = '';
+    if (podeCriar) {
+      html += '<div class="barra-acoes"><button class="botao-primario" onclick="abrirFormularioNovoUsuario()" style="width:auto;">+ Novo Usuário</button></div>';
+    }
+
+    html += '<div class="cartao"><div style="overflow-x:auto;"><table><thead><tr><th>Nome</th><th>Email</th><th>Perfil</th><th>Status</th>' +
+      (podeEditar ? '<th>Ações</th>' : '') + '</tr></thead><tbody>';
+
+    usuarios.forEach(function (u) {
+      html += '<tr>' +
+        '<td>' + escaparHtml(u.nome) + '</td>' +
+        '<td>' + escaparHtml(u.email) + '</td>' +
+        '<td>' + escaparHtml(mapaPerfis[u.perfilId] || '-') + '</td>' +
+        '<td><span class="selo ' + (u.ativo ? 'selo-ativo' : 'selo-inativo') + '">' + (u.ativo ? 'Ativo' : 'Inativo') + '</span></td>';
+      if (podeEditar) {
+        html += '<td>' +
+          '<button class="botao-secundario" onclick="redefinirSenhaUsuario(\'' + u.id + '\')">Redefinir senha</button> ' +
+          '<button class="' + (u.ativo ? 'botao-perigo' : 'botao-primario') + '" style="width:auto;" onclick="alternarStatus(\'' + u.id + '\', ' + (!u.ativo) + ')">' +
+          (u.ativo ? 'Desativar' : 'Ativar') + '</button> ' +
+          '<button class="botao-perigo" onclick="confirmarExcluirUsuario(\'' + u.id + '\', \'' + escaparHtml(u.nome) + '\')">Excluir</button>' +
+          '</td>';
+      }
+      html += '</tr>';
+    });
+
+    html += '</tbody></table></div></div>';
+
+    if (podeCriar) {
+      html += '<div id="formulario-novo-usuario" class="cartao oculto">' +
+        '<h3 style="margin-top:0;">Novo Usuário</h3>' +
+        '<label>Nome</label><input type="text" id="novo-nome">' +
+        '<label>Email</label><input type="email" id="novo-email">' +
+        '<label>Senha temporária</label><input type="password" id="novo-senha">' +
+        '<label>Perfil</label><select id="novo-perfil">' +
+        perfis.map(function (p) { return '<option value="' + p.id + '">' + escaparHtml(p.nome) + '</option>'; }).join('') +
+        '</select>' +
+        '<div id="novo-usuario-erro" class="mensagem-erro"></div>' +
+        '<button class="botao-primario" style="width:auto;" onclick="salvarNovoUsuario()">Salvar</button> ' +
+        '<button class="botao-secundario" onclick="document.getElementById(\'formulario-novo-usuario\').classList.add(\'oculto\')">Cancelar</button>' +
+        '</div>';
+    }
+
+    document.getElementById('usuarios-corpo').innerHTML = html;
+  }
+
+  function abrirFormularioNovoUsuario() {
+    document.getElementById('formulario-novo-usuario').classList.remove('oculto');
+  }
+
+  function salvarNovoUsuario() {
+    var dados = {
+      nome: document.getElementById('novo-nome').value.trim(),
+      email: document.getElementById('novo-email').value.trim(),
+      senha: document.getElementById('novo-senha').value,
+      perfilId: document.getElementById('novo-perfil').value
+    };
+    var erroBox = document.getElementById('novo-usuario-erro');
+    erroBox.style.display = 'none';
+
+    google.script.run
+      .withSuccessHandler(function () { abrirModulo('usuarios'); })
+      .withFailureHandler(function (erro) {
+        erroBox.textContent = erro.message || 'Erro ao criar usuário.';
+        erroBox.style.display = 'block';
+      })
+      .criarUsuario(ESTADO.token, dados);
+  }
+
+  function alternarStatus(usuarioId, novoStatus) {
+    google.script.run
+      .withSuccessHandler(function () { abrirModulo('usuarios'); })
+      .withFailureHandler(mostrarErroGeral)
+      .alterarStatusUsuario(ESTADO.token, usuarioId, novoStatus);
+  }
+
+  function confirmarExcluirUsuario(usuarioId, nome) {
+    if (!confirm('Excluir o usuário "' + nome + '"? Esta ação não pode ser desfeita.')) return;
+    google.script.run
+      .withSuccessHandler(function () { abrirModulo('usuarios'); mostrarAviso('Usuário excluído.', 'sucesso'); })
+      .withFailureHandler(mostrarErroGeral)
+      .excluirUsuario(ESTADO.token, usuarioId);
+  }
+
+  function redefinirSenhaUsuario(usuarioId) {
+    var novaSenha = prompt('Digite a nova senha temporária (mínimo 6 caracteres):');
+    if (!novaSenha) return;
+    google.script.run
+      .withSuccessHandler(function () { mostrarAviso('Senha redefinida com sucesso.', 'sucesso'); })
+      .withFailureHandler(mostrarErroGeral)
+      .redefinirSenha(ESTADO.token, usuarioId, novaSenha);
+  }
+
+  // ---------- Empresa (dados da DNP para propostas) ----------
+
+  var EMPRESA_TIPOS_DOCUMENTO_CACHE = [];
+  var EMPRESA_ARQUIVO_PENDENTE = null;
+
+  function renderizarModuloEmpresa() {
+    var container = document.getElementById('usu-subconteudo');
+    container.innerHTML = 'Carregando...';
+    google.script.run
+      .withSuccessHandler(function (dados) {
+        EMPRESA_TIPOS_DOCUMENTO_CACHE = dados.tiposDocumento;
+        desenharFormularioEmpresa(dados.empresa);
+        desenharDocumentosEmpresa_(dados.documentos);
+      })
+      .withFailureHandler(mostrarErroGeral)
+      .obterDadosConfigEmpresa(ESTADO.token);
+  }
+
+  function desenharFormularioEmpresa(empresa) {
+    var podeEditar = ESTADO.usuario.permissoes.usuarios.editar;
+    var camposDesativados = podeEditar ? '' : ' disabled';
+
+    var html = '<div class="cartao" style="max-width:720px;">' +
+      '<h3 style="margin-top:0;">Dados da Empresa</h3>' +
+      '<p style="color:var(--texto-suave); font-size:13px;">Usados para preencher automaticamente as propostas comerciais geradas pelo sistema.</p>' +
+
+      '<label>Razão Social</label><input type="text" id="emp-razao" value="' + escaparHtml(empresa.razaoSocial) + '"' + camposDesativados + '>' +
+      '<div style="display:flex; gap:12px; flex-wrap:wrap;">' +
+      '<div style="flex:1;"><label>Nome Fantasia</label><input type="text" id="emp-fantasia" value="' + escaparHtml(empresa.nomeFantasia) + '"' + camposDesativados + '></div>' +
+      '<div style="flex:1;"><label>CNPJ</label><input type="text" id="emp-cnpj" value="' + escaparHtml(empresa.cnpj) + '"' + camposDesativados + '></div>' +
+      '</div>' +
+      '<div style="display:flex; gap:12px; flex-wrap:wrap;">' +
+      '<div style="flex:1;"><label>CREA</label><input type="text" id="emp-crea" value="' + escaparHtml(empresa.crea) + '"' + camposDesativados + '></div>' +
+      '<div style="flex:1;"><label>Inscrição Municipal (I.M.)</label><input type="text" id="emp-im" value="' + escaparHtml(empresa.im) + '"' + camposDesativados + '></div>' +
+      '</div>' +
+
+      '<label>Endereço</label><input type="text" id="emp-endereco" value="' + escaparHtml(empresa.endereco) + '"' + camposDesativados + '>' +
+      '<div style="display:flex; gap:12px; flex-wrap:wrap;">' +
+      '<div style="flex:1;"><label>Cidade</label><input type="text" id="emp-cidade" value="' + escaparHtml(empresa.cidade) + '"' + camposDesativados + '></div>' +
+      '<div style="width:100px;"><label>UF</label><input type="text" id="emp-estado" maxlength="2" value="' + escaparHtml(empresa.estado) + '"' + camposDesativados + '></div>' +
+      '</div>' +
+      '<div style="display:flex; gap:12px; flex-wrap:wrap;">' +
+      '<div style="flex:1;"><label>Email</label><input type="email" id="emp-email" value="' + escaparHtml(empresa.email) + '"' + camposDesativados + '></div>' +
+      '<div style="flex:1;"><label>Site</label><input type="text" id="emp-site" value="' + escaparHtml(empresa.site) + '"' + camposDesativados + '></div>' +
+      '<div style="flex:1;"><label>Telefone</label><input type="text" id="emp-telefone" value="' + escaparHtml(empresa.telefone) + '"' + camposDesativados + '></div>' +
+      '</div>' +
+
+      '<h3>Responsável (assinatura das propostas)</h3>' +
+      '<div style="display:flex; gap:12px; flex-wrap:wrap;">' +
+      '<div style="flex:1;"><label>Nome</label><input type="text" id="emp-resp-nome" value="' + escaparHtml(empresa.responsavelNome) + '"' + camposDesativados + '></div>' +
+      '<div style="flex:1;"><label>Cargo</label><input type="text" id="emp-resp-cargo" value="' + escaparHtml(empresa.responsavelCargo) + '"' + camposDesativados + '></div>' +
+      '</div>' +
+      '<div style="display:flex; gap:12px; flex-wrap:wrap;">' +
+      '<div style="flex:1;"><label>Telefone</label><input type="text" id="emp-resp-telefone" value="' + escaparHtml(empresa.responsavelTelefone) + '"' + camposDesativados + '></div>' +
+      '<div style="flex:1;"><label>Email</label><input type="email" id="emp-resp-email" value="' + escaparHtml(empresa.responsavelEmail) + '"' + camposDesativados + '></div>' +
+      '</div>' +
+
+      '<h3>Horário de Trabalho Padrão</h3>' +
+      '<div style="display:flex; gap:12px; align-items:flex-end; flex-wrap:wrap;">' +
+      '<div><label>Segunda a quinta — início</label><input type="time" id="emp-hor-sq-ini" value="' + escaparHtml(empresa.horarioSegQuiInicio) + '"' + camposDesativados + '></div>' +
+      '<div><label>Segunda a quinta — fim</label><input type="time" id="emp-hor-sq-fim" value="' + escaparHtml(empresa.horarioSegQuiFim) + '"' + camposDesativados + '></div>' +
+      '<div><label>Sexta — início</label><input type="time" id="emp-hor-sex-ini" value="' + escaparHtml(empresa.horarioSexInicio) + '"' + camposDesativados + '></div>' +
+      '<div><label>Sexta — fim</label><input type="time" id="emp-hor-sex-fim" value="' + escaparHtml(empresa.horarioSexFim) + '"' + camposDesativados + '></div>' +
+      '</div>' +
+
+      (podeEditar ? '<div id="emp-erro" class="mensagem-erro" style="margin-top:16px;"></div><button class="botao-primario" style="width:auto; margin-top:8px;" onclick="salvarConfigEmpresa()">Salvar</button>' : '') +
+      '</div>' +
+      '<div id="emp-documentos-container" style="max-width:720px;"></div>';
+
+    document.getElementById('usu-subconteudo').innerHTML = html;
+  }
+
+  function desenharDocumentosEmpresa_(documentos) {
+    var podeEditar = ESTADO.usuario.permissoes.usuarios.editar;
+
+    var mapaDocumentos = {};
+    documentos.forEach(function (d) { mapaDocumentos[d.tipoDocumento] = d; });
+
+    var categorias = {};
+    EMPRESA_TIPOS_DOCUMENTO_CACHE.forEach(function (t) {
+      if (!categorias[t.categoria]) categorias[t.categoria] = [];
+      categorias[t.categoria].push(t);
+    });
+
+    var totalTipos = EMPRESA_TIPOS_DOCUMENTO_CACHE.length;
+    var totalEntregues = EMPRESA_TIPOS_DOCUMENTO_CACHE.filter(function (t) { return !!mapaDocumentos[t.nome]; }).length;
+
+    var html = '<div class="cartao"><div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; flex-wrap:wrap; gap:8px;">' +
+      '<h3 style="margin:0;">Checklist de Documentos</h3>' +
+      '<span class="selo ' + (totalTipos > 0 && totalEntregues === totalTipos ? 'selo-ativo' : 'selo-alerta') + '">' + totalEntregues + ' de ' + totalTipos + ' entregues</span>' +
+      '</div>';
+
+    Object.keys(categorias).forEach(function (cat) {
+      html += '<h4 style="margin:16px 0 6px; font-size:12px; color:var(--texto-suave); text-transform:uppercase; letter-spacing:.03em;">' + escaparHtml(cat) + '</h4>' +
+        '<div style="overflow-x:auto;"><table><thead><tr><th>Documento</th><th>Status</th><th>Validade</th><th>Enviado em</th><th>Arquivo</th>' +
+        (podeEditar ? '<th></th>' : '') + '</tr></thead><tbody>';
+
+      categorias[cat].forEach(function (t) {
+        var d = mapaDocumentos[t.nome];
+        if (d) {
+          var corValidade = '';
+          var rotuloValidade = formatarDataBrCliente_(d.validade);
+          if (d.validade) {
+            if (d.diasParaVencer < 0) { corValidade = 'color:var(--erro); font-weight:bold;'; rotuloValidade += ' (vencido)'; }
+            else if (d.diasParaVencer <= 30) { corValidade = 'color:var(--laranja); font-weight:bold;'; rotuloValidade += ' (' + d.diasParaVencer + ' dia(s))'; }
+          }
+          html += '<tr>' +
+            '<td>' + escaparHtml(t.nome) + '</td>' +
+            '<td><span class="selo selo-ativo">Entregue</span></td>' +
+            '<td style="' + corValidade + '">' + (d.validade ? rotuloValidade : '—') + '</td>' +
+            '<td>' + (d.dataUpload || '—') + '</td>' +
+            '<td>' + (d.urlDownload ? '<a href="' + d.urlDownload + '" target="_blank"><button class="botao-secundario">Baixar</button></a>' : '—') + '</td>';
+          if (podeEditar) html += '<td><button class="botao-perigo" onclick="excluirDocumentoEmpresaClick_(\'' + d.id + '\')">Excluir</button></td>';
+          html += '</tr>';
+        } else {
+          html += '<tr>' +
+            '<td>' + escaparHtml(t.nome) + '</td>' +
+            '<td><span class="selo selo-inativo">Faltante</span></td>' +
+            '<td>—</td><td>—</td><td>—</td>' +
+            (podeEditar ? '<td><button class="botao-secundario" onclick="preSelecionarTipoDocumentoEmpresa_(\'' + t.nome.replace(/'/g, "\\'") + '\')">Anexar</button></td>' : '') +
+            '</tr>';
+        }
+      });
+      html += '</tbody></table></div>';
+    });
+
+    var extras = documentos.filter(function (d) {
+      return !EMPRESA_TIPOS_DOCUMENTO_CACHE.some(function (t) { return t.nome === d.tipoDocumento; });
+    });
+    if (extras.length > 0) {
+      html += '<h4 style="margin:16px 0 6px; font-size:12px; color:var(--texto-suave); text-transform:uppercase; letter-spacing:.03em;">Outros Documentos</h4>' +
+        '<div style="overflow-x:auto;"><table><thead><tr><th>Tipo</th><th>Validade</th><th>Enviado em</th><th>Arquivo</th>' +
+        (podeEditar ? '<th></th>' : '') + '</tr></thead><tbody>';
+      extras.forEach(function (d) {
+        html += '<tr>' +
+          '<td>' + escaparHtml(d.tipoDocumento) + '</td>' +
+          '<td>' + (d.validade ? formatarDataBrCliente_(d.validade) : '—') + '</td>' +
+          '<td>' + (d.dataUpload || '—') + '</td>' +
+          '<td>' + (d.urlDownload ? '<a href="' + d.urlDownload + '" target="_blank"><button class="botao-secundario">Baixar</button></a>' : '—') + '</td>';
+        if (podeEditar) html += '<td><button class="botao-perigo" onclick="excluirDocumentoEmpresaClick_(\'' + d.id + '\')">Excluir</button></td>';
+        html += '</tr>';
+      });
+      html += '</tbody></table></div>';
+    }
+
+    if (podeEditar) {
+      var opcoesTipo = Object.keys(categorias).map(function (cat) {
+        return '<optgroup label="' + escaparHtml(cat) + '">' +
+          categorias[cat].map(function (t) { return '<option value="' + escaparHtml(t.nome) + '">' + escaparHtml(t.nome) + '</option>'; }).join('') +
+          '</optgroup>';
+      }).join('');
+
+      html += '<h3>Anexar Documento</h3>' +
+        '<label>Tipo de documento</label><select id="empdoc-tipo">' + opcoesTipo + '</select>' +
+        '<div style="display:flex; gap:12px; flex-wrap:wrap;">' +
+        '<div style="flex:1;"><label>Validade (opcional)</label><input type="date" id="empdoc-validade"></div>' +
+        '<div style="flex:1;"><label>Arquivo</label><input type="file" id="empdoc-arquivo" onchange="prepararArquivoDocumentoEmpresa_(this)"></div>' +
+        '</div>' +
+        '<div id="empdoc-erro" class="mensagem-erro"></div>' +
+        '<button class="botao-primario" style="width:auto;" onclick="anexarDocumentoEmpresaClick_()">Anexar</button>';
+    }
+
+    html += '</div>';
+    document.getElementById('emp-documentos-container').innerHTML = html;
+  }
+
+  function preSelecionarTipoDocumentoEmpresa_(nome) {
+    var select = document.getElementById('empdoc-tipo');
+    if (select) select.value = nome;
+    var arquivo = document.getElementById('empdoc-arquivo');
+    if (arquivo) arquivo.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
+
+  function prepararArquivoDocumentoEmpresa_(input) {
+    var arquivo = input.files[0];
+    if (!arquivo) { EMPRESA_ARQUIVO_PENDENTE = null; return; }
+    var leitor = new FileReader();
+    leitor.onload = function () {
+      EMPRESA_ARQUIVO_PENDENTE = { nome: arquivo.name, mimeType: arquivo.type, data: leitor.result.split(',')[1] };
+    };
+    leitor.readAsDataURL(arquivo);
+  }
+
+  function anexarDocumentoEmpresaClick_() {
+    var erroBox = document.getElementById('empdoc-erro');
+    erroBox.style.display = 'none';
+    if (!EMPRESA_ARQUIVO_PENDENTE) {
+      erroBox.textContent = 'Selecione um arquivo.';
+      erroBox.style.display = 'block';
+      return;
+    }
+    var dados = {
+      tipoDocumento: document.getElementById('empdoc-tipo').value,
+      validade: document.getElementById('empdoc-validade').value,
+      arquivo: EMPRESA_ARQUIVO_PENDENTE
+    };
+    google.script.run
+      .withSuccessHandler(function () {
+        EMPRESA_ARQUIVO_PENDENTE = null;
+        mostrarAviso('Documento anexado.', 'sucesso');
+        renderizarModuloEmpresa();
+      })
+      .withFailureHandler(function (erro) {
+        erroBox.textContent = erro.message || 'Erro ao anexar documento.';
+        erroBox.style.display = 'block';
+      })
+      .anexarDocumentoEmpresa(ESTADO.token, dados);
+  }
+
+  function excluirDocumentoEmpresaClick_(documentoId) {
+    if (!confirm('Excluir este documento? O arquivo será removido do Drive.')) return;
+    google.script.run
+      .withSuccessHandler(function () { mostrarAviso('Documento excluído.', 'sucesso'); renderizarModuloEmpresa(); })
+      .withFailureHandler(mostrarErroGeral)
+      .excluirDocumentoEmpresa(ESTADO.token, documentoId);
+  }
+
+  function salvarConfigEmpresa() {
+    var dados = {
+      razaoSocial: document.getElementById('emp-razao').value.trim(),
+      nomeFantasia: document.getElementById('emp-fantasia').value.trim(),
+      cnpj: document.getElementById('emp-cnpj').value.trim(),
+      crea: document.getElementById('emp-crea').value.trim(),
+      im: document.getElementById('emp-im').value.trim(),
+      endereco: document.getElementById('emp-endereco').value.trim(),
+      cidade: document.getElementById('emp-cidade').value.trim(),
+      estado: document.getElementById('emp-estado').value.trim(),
+      email: document.getElementById('emp-email').value.trim(),
+      site: document.getElementById('emp-site').value.trim(),
+      telefone: document.getElementById('emp-telefone').value.trim(),
+      responsavelNome: document.getElementById('emp-resp-nome').value.trim(),
+      responsavelCargo: document.getElementById('emp-resp-cargo').value.trim(),
+      responsavelTelefone: document.getElementById('emp-resp-telefone').value.trim(),
+      responsavelEmail: document.getElementById('emp-resp-email').value.trim(),
+      horarioSegQuiInicio: document.getElementById('emp-hor-sq-ini').value,
+      horarioSegQuiFim: document.getElementById('emp-hor-sq-fim').value,
+      horarioSexInicio: document.getElementById('emp-hor-sex-ini').value,
+      horarioSexFim: document.getElementById('emp-hor-sex-fim').value
+    };
+    var erroBox = document.getElementById('emp-erro');
+    erroBox.style.display = 'none';
+
+    google.script.run
+      .withSuccessHandler(function () { mostrarAviso('Dados da empresa salvos.', 'sucesso'); })
+      .withFailureHandler(function (erro) {
+        erroBox.textContent = erro.message || 'Erro ao salvar.';
+        erroBox.style.display = 'block';
+      })
+      .salvarConfigEmpresa(ESTADO.token, dados);
+  }
+
+  function mostrarErroGeral(erro) {
+    mostrarAviso(erro && erro.message ? erro.message : 'Ocorreu um erro inesperado.', 'erro');
+  }
+
+  function mostrarAviso(mensagem, tipo) {
+    var caixa = document.getElementById('aviso-flutuante');
+    if (!caixa) {
+      caixa = document.createElement('div');
+      caixa.id = 'aviso-flutuante';
+      document.body.appendChild(caixa);
+    }
+    caixa.className = 'aviso-flutuante ' + (tipo === 'erro' ? 'aviso-flutuante-erro' : 'aviso-flutuante-sucesso');
+    caixa.textContent = mensagem;
+    caixa.classList.add('visivel');
+    clearTimeout(caixa._timeout);
+    caixa._timeout = setTimeout(function () { caixa.classList.remove('visivel'); }, 6000);
+  }
+
+  function escaparHtml(texto) {
+    var div = document.createElement('div');
+    div.textContent = texto == null ? '' : String(texto);
+    return div.innerHTML;
+  }
+
+
+
+  // ---------- Inspeções (relatórios enviados pelo app de campo) ----------
+  var INSP_LISTA = [];
+  function renderizarModuloInspecoes(conteudo) {
+    conteudo.innerHTML = '<h2>Inspeções</h2>' +
+      '<div class="cartao"><div style="display:flex;gap:8px;flex-wrap:wrap;align-items:end;">' +
+      '<label style="flex:1;min-width:180px;">Buscar (cliente, título, local)<input id="insp-busca" oninput="inspDesenhar_()"></label>' +
+      '<label>De<input type="date" id="insp-de" onchange="inspDesenhar_()"></label>' +
+      '<label>Até<input type="date" id="insp-ate" onchange="inspDesenhar_()"></label>' +
+      '<button class="botao-secundario" style="width:auto;" onclick="inspCarregar_()">Atualizar</button></div></div>' +
+      '<div id="insp-lista">Carregando...</div>';
+    inspCarregar_();
+  }
+  function inspCarregar_() {
+    document.getElementById('insp-lista').innerHTML = 'Carregando...';
+    google.script.run.withSuccessHandler(function (l) { INSP_LISTA = l || []; inspDesenhar_(); })
+      .withFailureHandler(mostrarErroGeral).inspListarSistema(ESTADO.token);
+  }
+  function inspBrl_(n) { return 'R$ ' + Number(n || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
+  function inspDataBr_(s) { return s ? String(s).split('-').reverse().join('/') : '—'; }
+  function inspDesenhar_() {
+    var b = (document.getElementById('insp-busca').value || '').toLowerCase(), de = document.getElementById('insp-de').value, ate = document.getElementById('insp-ate').value;
+    var l = INSP_LISTA.filter(function (x) {
+      if (b && (x.cliente + ' ' + x.titulo + ' ' + x.local + ' ' + x.responsavel).toLowerCase().indexOf(b) < 0) return false;
+      if (de && x.data < de) return false; if (ate && x.data > ate) return false; return true;
+    });
+    if (!l.length) { document.getElementById('insp-lista').innerHTML = '<div class="cartao">Nenhuma inspeção encontrada.</div>'; return; }
+    var tot = l.reduce(function (s, x) { return s + x.total; }, 0);
+    var h = '<div class="cartao"><div style="overflow-x:auto;"><table><thead><tr><th>Data</th><th>Cliente</th><th>Título</th><th>Local</th><th>Responsável</th><th>Itens</th><th>Total estimado</th><th></th></tr></thead><tbody>';
+    l.forEach(function (x) {
+      h += '<tr><td>' + inspDataBr_(x.data) + '</td><td>' + escaparHtml(x.cliente) + '</td><td>' + escaparHtml(x.titulo) + '</td><td>' + escaparHtml(x.local) + '</td><td>' + escaparHtml(x.responsavel) + '</td><td>' + x.qtdItens + '</td><td style="white-space:nowrap;">' + inspBrl_(x.total) + '</td>' +
+        '<td style="white-space:nowrap;"><button class="botao-secundario" style="width:auto;" onclick="inspItens_(\'' + x.id + '\')">Itens</button> ' +
+        (x.pdfId ? '<button class="botao-secundario" style="width:auto;" onclick="window.open(\'https://drive.google.com/file/d/' + x.pdfId + '/view\',\'_blank\')">Abrir PDF</button> ' : '') +
+        '<button class="botao-secundario" style="width:auto;" onclick="inspPdf_(\'' + x.id + '\')">' + (x.pdfId ? 'Refazer PDF' : 'Gerar PDF') + '</button></td></tr>' +
+        '<tr id="insp-it-' + x.id + '" style="display:none;"><td colspan="8"></td></tr>';
+    });
+    h += '<tr><td colspan="6"><b>Total (' + l.length + ')</b></td><td style="white-space:nowrap;"><b>' + inspBrl_(tot) + '</b></td><td></td></tr></tbody></table></div></div>';
+    document.getElementById('insp-lista').innerHTML = h;
+  }
+  function inspItens_(id) {
+    var tr = document.getElementById('insp-it-' + id); if (!tr) return;
+    if (tr.style.display !== 'none') { tr.style.display = 'none'; return; }
+    var x = INSP_LISTA.filter(function (i) { return i.id === id; })[0];
+    var h = '<table><thead><tr><th>#</th><th>Equipamento</th><th>Prioridade</th><th>Recomendação</th><th>HH</th><th>Valor</th></tr></thead><tbody>';
+    (x.itens || []).forEach(function (it, k) { h += '<tr><td>' + (k + 1) + '</td><td>' + escaparHtml(it.equipamento) + '</td><td>' + escaparHtml(it.prioridade) + '</td><td>' + escaparHtml(it.recomendacao) + '</td><td>' + it.hh + '</td><td style="white-space:nowrap;">' + inspBrl_(it.total) + '</td></tr>'; });
+    tr.firstChild.innerHTML = h + '</tbody></table>'; tr.style.display = '';
+  }
+  function inspPdf_(id) {
+    mostrarAviso('Gerando o PDF, aguarde...');
+    google.script.run.withSuccessHandler(function (r) { mostrarAviso('PDF gerado.'); window.open(r.url, '_blank'); inspCarregar_(); })
+      .withFailureHandler(mostrarErroGeral).inspGerarPdfSistema(ESTADO.token, id);
+  }
+</script>

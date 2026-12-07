@@ -1,0 +1,1471 @@
+<script>
+  var PROJETO_ATUAL = null;
+  var PROJETO_ABA_ATIVA = 'visaogeral';
+  var RDO_FOTOS_PENDENTES = [];
+  var RDO_ETAPAS_DISPONIVEIS = [];
+  var RDO_FUNCIONARIOS_ATIVOS = [];
+  var RDO_DIARIOS_CACHE = [];
+  var RDO_EDITANDO_ID = null;
+  var MEDICAO_EDITANDO_ID = null;
+
+  function renderizarModuloProjetos(conteudo) {
+    conteudo.innerHTML = '<h2>Projetos</h2><div class="barra-acoes"><button class="botao-secundario" style="width:auto;" onclick="cmwAbrirLista_(null)">🗓️ Cronogramas manuais</button></div><div id="proj-conteudo">Carregando...</div>';
+    google.script.run
+      .withSuccessHandler(function (projetos) {
+        try {
+          desenharListaProjetos(projetos);
+        } catch (e) {
+          document.getElementById('proj-conteudo').innerHTML =
+            '<div class="mensagem-erro" style="display:block;">Erro ao exibir projetos: ' + escaparHtml(e.message) + '</div>';
+        }
+      })
+      .withFailureHandler(mostrarErroGeral)
+      .listarProjetos(ESTADO.token);
+  }
+
+  function classeSeloStatusProjeto(status) {
+    if (status === 'Faturado') return 'selo-ativo';
+    if (status === 'Concluído') return 'selo-alerta';
+    if (status === 'Cancelado') return 'selo-inativo';
+    if (status === 'Pausado') return 'selo-inativo';
+    if (status === 'Em Andamento') return 'selo-prospecto';
+    return '';
+  }
+
+  // Rótulo exibido ≠ valor gravado (Status na aba Projetos continua Planejamento/Em Andamento/
+  // Pausado/Concluído/Faturado/Cancelado, igual sempre foi) — só a exibição usa a nomenclatura
+  // pedida, pra não quebrar nada que já lê o valor bruto (comparativo de custos, filtros etc.).
+  function rotuloStatusProjetoCliente_(status) {
+    if (status === 'Planejamento') return 'Aprovado';
+    if (status === 'Em Andamento') return 'Em Execução';
+    if (status === 'Pausado') return 'Paralisado';
+    if (status === 'Concluído') return 'Finalizado';
+    return status;
+  }
+
+  // Coluna do Kanban = status real do projeto; só o título da coluna usa o rótulo novo.
+  var PROJETO_STATUS_COLUNAS = [
+    { status: 'Planejamento', titulo: 'Aprovados' },
+    { status: 'Em Andamento', titulo: 'Em Execução' },
+    { status: 'Pausado', titulo: 'Paralisados' },
+    { status: 'Concluído', titulo: 'Finalizados' },
+    { status: 'Faturado', titulo: 'Faturados' },
+    { status: 'Cancelado', titulo: 'Cancelados' }
+  ];
+
+  function desenharListaProjetos(projetos) {
+    var podeEditar = ESTADO.usuario.permissoes.projetos.editar;
+
+    if (projetos.length === 0) {
+      document.getElementById('proj-conteudo').innerHTML =
+        '<div class="cartao" style="text-align:center; color:var(--texto-suave);">Nenhum projeto ainda. ' +
+        'Aprove um orçamento e converta-o em projeto na tela do Orçamento.</div>';
+      return;
+    }
+
+    var html = '<div class="kanban-linha">';
+    PROJETO_STATUS_COLUNAS.forEach(function (coluna) {
+      var cards = projetos.filter(function (p) { return p.status === coluna.status; });
+      html += '<div class="kanban-coluna"' +
+        (podeEditar ? ' ondragover="permitirSoltarProjeto_(event)" ondragleave="saindoSoltaProjeto_(event)" ondrop="soltarProjeto_(event, \'' + coluna.status + '\')"' : '') + '>' +
+        '<div class="kanban-coluna-titulo"><span>' + coluna.titulo + '</span><span>' + cards.length + '</span></div>';
+
+      if (cards.length === 0) {
+        html += '<p style="color:var(--texto-suave); font-size:12px; padding:4px 2px;">Nenhum projeto.</p>';
+      }
+      cards.forEach(function (p) {
+        html += '<div class="kanban-card"' + (podeEditar ? ' draggable="true" ondragstart="iniciarArrastoProjeto_(event, \'' + p.id + '\')"' : '') + '>' +
+          '<div class="kanban-card-titulo">' + escaparHtml(p.titulo) + '</div>' +
+          '<div class="kanban-card-info">' + escaparHtml(p.nomeCliente) + '</div>' +
+          (p.prazoExecucao ? '<div class="kanban-card-info">Prazo: ' + escaparHtml(p.prazoExecucao) + '</div>' : '') +
+          '<div style="margin:6px 0 2px;">' + barraProgressoHtml_(p.percentualConcluido) + '</div>' +
+          '<div class="kanban-card-acoes"><button class="botao-secundario" onclick="abrirDetalheProjeto(\'' + p.id + '\')">Ver</button></div>' +
+          '</div>';
+      });
+
+      html += '</div>';
+    });
+    html += '</div>';
+
+    document.getElementById('proj-conteudo').innerHTML = html;
+  }
+
+  function iniciarArrastoProjeto_(ev, id) {
+    ev.dataTransfer.setData('text/plain', id);
+  }
+
+  function permitirSoltarProjeto_(ev) {
+    ev.preventDefault();
+    ev.currentTarget.classList.add('arrastando-sobre');
+  }
+
+  function saindoSoltaProjeto_(ev) {
+    ev.currentTarget.classList.remove('arrastando-sobre');
+  }
+
+  function soltarProjeto_(ev, status) {
+    ev.preventDefault();
+    ev.currentTarget.classList.remove('arrastando-sobre');
+    var id = ev.dataTransfer.getData('text/plain');
+    if (!id) return;
+    google.script.run
+      .withSuccessHandler(function () { mostrarAviso('Status atualizado.', 'sucesso'); renderizarModuloProjetos(document.getElementById('conteudo-modulo')); })
+      .withFailureHandler(mostrarErroGeral)
+      .atualizarStatusProjeto(ESTADO.token, id, status);
+  }
+
+  function barraProgressoHtml_(percentual) {
+    var p = Math.max(0, Number(percentual) || 0);
+    var acimaDoContratado = p > 100;
+    var larguraBarra = Math.min(100, p);
+    return '<div style="display:flex; align-items:center; gap:8px; min-width:120px;">' +
+      '<div style="flex:1; height:8px; background:var(--fundo-suave, #eef1f5); border-radius:4px; overflow:hidden;">' +
+      '<div style="width:' + larguraBarra + '%; height:100%; background:' + (acimaDoContratado ? 'var(--sucesso, #2e9e5b)' : 'var(--cor-primaria, #e8622c)') + ';"></div>' +
+      '</div><span style="font-size:12px; color:var(--texto-suave);' + (acimaDoContratado ? ' font-weight:bold;' : '') + '">' + p + '%</span></div>';
+  }
+
+  // Percentual da etapa não trava mais em número inteiro (calculado a partir das horas/itens
+  // executados) — mostrar cru daria "42.452380952..." pro usuário. Arredonda só pra exibição,
+  // mantendo até 2 casas e sem zeros à direita.
+  function formatarPercentual_(valor) {
+    var num = Number(valor) || 0;
+    var arred = Math.round(num * 100) / 100;
+    return Number.isInteger(arred) ? String(arred) : String(arred.toFixed(2));
+  }
+
+  // Quantidade em horas decimais (ex: 8.42) vira "8h25min" — mais fácil de conferir contra o
+  // relógio batido do que a fração de hora. Só se aplica quando a unidade do item é "H"; outras
+  // unidades (un, m, kg...) continuam mostradas como número puro.
+  function formatarQuantidadeMedicao_(valor, unidade) {
+    var num = Number(valor) || 0;
+    if (String(unidade || '').toUpperCase() !== 'H') return String(num);
+    var totalMinutos = Math.round(num * 60);
+    var horas = Math.floor(totalMinutos / 60);
+    var minutos = totalMinutos % 60;
+    return horas + 'h' + (minutos < 10 ? '0' : '') + minutos + 'min';
+  }
+
+  // ---------- Detalhe do Projeto ----------
+
+  function abrirDetalheProjeto(projetoId) {
+    var conteudo = document.getElementById('conteudo-modulo');
+    conteudo.innerHTML = '<h2>Projeto</h2><div id="detalhe-projeto-corpo">Carregando...</div>';
+    PROJETO_ABA_ATIVA = 'visaogeral';
+    google.script.run
+      .withSuccessHandler(function (projeto) { desenharDetalheProjeto(projeto); })
+      .withFailureHandler(mostrarErroGeral)
+      .obterProjeto(ESTADO.token, projetoId);
+  }
+
+  function desenharDetalheProjeto(projeto) {
+    PROJETO_ATUAL = projeto;
+    var podeEditar = ESTADO.usuario.permissoes.projetos.editar;
+    var podeExcluir = ESTADO.usuario.permissoes.projetos.excluir;
+
+    var html = '<div class="barra-acoes" style="justify-content:flex-start;">' +
+      '<button class="botao-secundario" onclick="renderizarModuloProjetos(document.getElementById(\'conteudo-modulo\'))">&larr; Voltar</button>' +
+      (podeExcluir ? ' <button class="botao-perigo" onclick="confirmarExcluirProjeto_()">Excluir</button>' : '') +
+      '</div>';
+
+    html += '<div class="cartao"><div style="display:flex; justify-content:space-between; align-items:flex-start; flex-wrap:wrap; gap:10px;">' +
+      '<div><h3 style="margin:0 0 4px;">' + escaparHtml(projeto.titulo) + '</h3>' +
+      '<p style="margin:0; color:var(--texto-suave);">Cliente: ' + escaparHtml(projeto.nomeCliente) + '</p></div>';
+
+    if (podeEditar) {
+      html += '<select onchange="mudarStatusProjeto(this.value)" style="width:auto; margin:0;">' +
+        ['Planejamento', 'Em Andamento', 'Pausado', 'Concluído', 'Faturado', 'Cancelado'].map(function (s) {
+          return '<option value="' + s + '"' + (projeto.status === s ? ' selected' : '') + '>' + rotuloStatusProjetoCliente_(s) + '</option>';
+        }).join('') + '</select>';
+    } else {
+      html += '<span class="selo ' + classeSeloStatusProjeto(projeto.status) + '">' + escaparHtml(rotuloStatusProjetoCliente_(projeto.status)) + '</span>';
+    }
+    html += '</div>';
+
+    html += '<div style="margin-top:16px;"><label style="display:block; font-size:13px; color:var(--texto-suave); margin-bottom:4px;">Progresso real (calculado pelos apontamentos do Diário de Obra)</label>' +
+      barraProgressoHtml_(projeto.percentualConcluido) + '</div></div>';
+
+    html += '<div class="sub-tabs" id="proj-subtabs">' +
+      '<button class="sub-tab" data-tab="visaogeral" onclick="mudarAbaProjeto(\'visaogeral\')">Visão Geral</button>' +
+      '<button class="sub-tab" data-tab="cronograma" onclick="mudarAbaProjeto(\'cronograma\')">Cronograma</button>' +
+      '<button class="sub-tab" data-tab="cronomanual" onclick="mudarAbaProjeto(\'cronomanual\')">Cronograma manual</button>' +
+      '<button class="sub-tab" data-tab="diario" onclick="mudarAbaProjeto(\'diario\')">Diário de Obra</button>' +
+      '<button class="sub-tab" data-tab="medicoes" onclick="mudarAbaProjeto(\'medicoes\')">Medições</button>' +
+      '</div><div id="proj-subconteudo">Carregando...</div>';
+
+    document.getElementById('detalhe-projeto-corpo').innerHTML = html;
+    mudarAbaProjeto(PROJETO_ABA_ATIVA || 'visaogeral');
+  }
+
+  function mudarAbaProjeto(aba) {
+    PROJETO_ABA_ATIVA = aba;
+    Array.prototype.forEach.call(document.querySelectorAll('#proj-subtabs .sub-tab'), function (b) {
+      b.classList.toggle('ativo', b.dataset.tab === aba);
+    });
+    if (aba === 'visaogeral') desenharAbaVisaoGeral_();
+    else if (aba === 'cronograma') carregarCronograma_();
+    else if (aba === 'cronomanual') cmwAbrirLista_(PROJETO_ATUAL.id, PROJETO_ATUAL.titulo);
+    else if (aba === 'diario') carregarDiarioObra_();
+    else if (aba === 'medicoes') carregarMedicoes_();
+  }
+
+  function mudarStatusProjeto(status) {
+    google.script.run
+      .withSuccessHandler(function () { abrirDetalheProjeto(PROJETO_ATUAL.id); })
+      .withFailureHandler(mostrarErroGeral)
+      .atualizarStatusProjeto(ESTADO.token, PROJETO_ATUAL.id, status);
+  }
+
+  function confirmarExcluirProjeto_() {
+    if (!confirm('Excluir este projeto definitivamente? Só é possível se ele nunca teve RDO, medição, lançamento financeiro, requisição ou reembolso. Se já teve atividade, marque como Cancelado em vez disso.')) return;
+    google.script.run
+      .withSuccessHandler(function () { mostrarAviso('Projeto excluído.', 'sucesso'); renderizarModuloProjetos(document.getElementById('conteudo-modulo')); })
+      .withFailureHandler(mostrarErroGeral)
+      .excluirProjeto(ESTADO.token, PROJETO_ATUAL.id);
+  }
+
+  function recarregarProjetoAtual_() {
+    google.script.run
+      .withSuccessHandler(function (projeto) { desenharDetalheProjeto(projeto); })
+      .withFailureHandler(mostrarErroGeral)
+      .obterProjeto(ESTADO.token, PROJETO_ATUAL.id);
+  }
+
+  // ---------- Aba: Visão Geral ----------
+
+  function desenharAbaVisaoGeral_() {
+    var projeto = PROJETO_ATUAL;
+    var podeEditar = ESTADO.usuario.permissoes.projetos.editar;
+
+    var html = '<div class="cartao"><h3 style="margin-top:0;">Dados do Projeto</h3>';
+    if (podeEditar) {
+      html += '<label>Responsável Técnico</label><input type="text" id="projeto-responsavel" value="' + escaparHtml(projeto.responsavelTecnico || '') + '">' +
+        '<label>Data de Início</label><input type="date" id="projeto-data-inicio" value="' + (projeto.dataInicio || '') + '">' +
+        '<label>Prazo de Execução</label><input type="text" id="projeto-prazo" value="' + escaparHtml(projeto.prazoExecucao || '') + '">' +
+        '<div id="projeto-dados-erro" class="mensagem-erro"></div>' +
+        '<button class="botao-primario" style="width:auto;" onclick="salvarDadosProjeto()">Salvar</button>';
+    } else {
+      html += '<p><strong>Responsável Técnico:</strong> ' + escaparHtml(projeto.responsavelTecnico || '—') + '</p>' +
+        '<p><strong>Prazo de Execução:</strong> ' + escaparHtml(projeto.prazoExecucao || '—') + '</p>';
+    }
+    html += '<p><strong>Valor do Contrato:</strong> ' + formatarMoeda(projeto.valorContrato) + '</p>';
+    if (projeto.pastaUrl) {
+      html += '<p><a href="' + projeto.pastaUrl + '" target="_blank">Abrir pasta do projeto no Drive</a></p>';
+    }
+    html += '</div>';
+
+    html += '<div class="cartao"><h3 style="margin-top:0;">Escopo Contratado</h3>';
+    if (!projeto.etapas || projeto.etapas.length === 0) {
+      html += '<p style="color:var(--texto-suave);">Nenhuma etapa vinculada.</p>';
+    }
+    (projeto.etapas || []).forEach(function (etapa) {
+      html += '<h4 style="margin-bottom:6px;">Etapa ' + escaparHtml(etapa.numero) + ' — ' + escaparHtml(etapa.nome) + '</h4>' +
+        '<div style="overflow-x:auto; margin-bottom:14px;"><table><thead><tr><th>Item</th><th>Qtde</th></tr></thead><tbody>';
+      etapa.itens.forEach(function (item) {
+        html += '<tr><td>' + escaparHtml(item.descricao) + '</td><td>' + item.quantidade + '</td></tr>';
+      });
+      html += '</tbody></table></div>';
+    });
+    html += '</div>';
+
+    document.getElementById('proj-subconteudo').innerHTML = html;
+  }
+
+  function salvarDadosProjeto() {
+    var dados = {
+      responsavelTecnico: document.getElementById('projeto-responsavel').value.trim(),
+      dataInicio: document.getElementById('projeto-data-inicio').value,
+      prazoExecucao: document.getElementById('projeto-prazo').value.trim()
+    };
+    var erroBox = document.getElementById('projeto-dados-erro');
+    erroBox.style.display = 'none';
+
+    google.script.run
+      .withSuccessHandler(function () { abrirDetalheProjeto(PROJETO_ATUAL.id); mostrarAviso('Dados do projeto salvos.', 'sucesso'); })
+      .withFailureHandler(function (erro) {
+        erroBox.textContent = erro.message || 'Erro ao salvar dados do projeto.';
+        erroBox.style.display = 'block';
+      })
+      .editarProjeto(ESTADO.token, PROJETO_ATUAL.id, dados);
+  }
+
+  // ---------- Aba: Cronograma (planejado x executado) ----------
+
+  function carregarCronograma_() {
+    document.getElementById('proj-subconteudo').innerHTML = 'Carregando cronograma...';
+    google.script.run
+      .withSuccessHandler(desenharCronograma_)
+      .withFailureHandler(mostrarErroGeral)
+      .obterCronograma(ESTADO.token, PROJETO_ATUAL.id);
+  }
+
+  function desenharCronograma_(cronograma) {
+    var podeEditar = ESTADO.usuario.permissoes.projetos.editar;
+    var itens = cronograma.itens || [];
+
+    var html = '<div class="barra-acoes" style="justify-content:flex-end;">' +
+      '<button class="botao-secundario" onclick="exportarCronogramaPdf_(this)">Exportar PDF</button></div>';
+
+    html += '<div class="cartao">';
+    if (itens.length === 0) {
+      html += '<p style="color:var(--texto-suave);">Nenhuma etapa disponível para cronograma.</p></div>';
+      document.getElementById('proj-subconteudo').innerHTML = html;
+      return;
+    }
+
+    if (cronograma.temDatas) {
+      html += '<h3 style="margin-top:0;">Gráfico de Gantt — Planejado x Executado</h3>' +
+        '<div style="display:flex; gap:14px; font-size:12px; color:var(--texto-suave); margin-bottom:14px; flex-wrap:wrap;">' +
+        '<span><span style="display:inline-block; width:16px; height:8px; border-radius:2px; background:#c9ccd1; margin-right:4px; vertical-align:middle;"></span>Planejado</span>' +
+        '<span><span style="display:inline-block; width:16px; height:8px; border-radius:2px; background:#2e9e5b; margin-right:4px; vertical-align:middle;"></span>Executado (concluído)</span>' +
+        '<span><span style="display:inline-block; width:16px; height:8px; border-radius:2px; background:var(--cor-primaria, #e8622c); margin-right:4px; vertical-align:middle;"></span>Executado (em andamento)</span>' +
+        '<span><span style="display:inline-block; width:16px; height:8px; border-radius:2px; background:#d64545; margin-right:4px; vertical-align:middle;"></span>Atrasada</span>' +
+        '</div><div style="margin-bottom:20px; position:relative;">';
+
+      if (cronograma.hojePct !== null && cronograma.hojePct !== undefined) {
+        html += '<div style="position:absolute; left:' + cronograma.hojePct + '%; top:0; bottom:0; width:1px; background:#333; opacity:0.4; z-index:1;" title="Hoje"></div>';
+      }
+
+      var hoje = new Date(); hoje.setHours(0, 0, 0, 0);
+      itens.forEach(function (it) {
+        var atrasada = it.dataFimPrevista && new Date(it.dataFimPrevista + 'T00:00:00') < hoje && it.percentualConcluido < 100;
+        var corReal = atrasada ? '#d64545' : (it.percentualConcluido >= 100 ? '#2e9e5b' : 'var(--cor-primaria, #e8622c)');
+
+        html += '<div style="margin-bottom:16px;"><div style="font-size:13px; margin-bottom:4px; display:flex; justify-content:space-between; gap:8px; flex-wrap:wrap;">' +
+          '<span>' + escaparHtml(it.numero) + ' — ' + escaparHtml(it.nome) + '</span>' +
+          '<span style="color:var(--texto-suave); font-size:12px;">' + formatarPercentual_(it.percentualConcluido) + '% executado</span></div>';
+
+        html += '<div style="position:relative; height:11px; background:var(--fundo-suave, #eef1f5); border-radius:3px; margin-bottom:3px;">';
+        if (it.barraPrevisto) {
+          html += '<div style="position:absolute; left:' + it.barraPrevisto.offsetPct + '%; width:' + it.barraPrevisto.larguraPct + '%; height:100%; background:#c9ccd1; border-radius:3px;"></div>';
+        }
+        html += '</div>';
+
+        html += '<div style="position:relative; height:11px; background:var(--fundo-suave, #eef1f5); border-radius:3px;">';
+        if (it.barraReal) {
+          html += '<div style="position:absolute; left:' + it.barraReal.offsetPct + '%; width:' + it.barraReal.larguraPct + '%; height:100%; background:' + corReal + '; border-radius:3px;"></div>';
+        } else {
+          html += '<div style="position:absolute; left:0; font-size:10px; color:var(--texto-suave); line-height:11px; padding-left:2px;">ainda não iniciada</div>';
+        }
+        html += '</div></div>';
+      });
+      html += '</div>';
+    }
+
+    var temEtapaMaoDeObra = itens.some(function (it) { return it.temItensMaoDeObra; });
+
+    html += '<h3 style="margin-top:0;">Etapas</h3><div style="overflow-x:auto;"><table><thead><tr>' +
+      '<th>Etapa</th><th>Início Previsto</th><th>Fim Previsto</th><th>Início Real</th><th>Fim Real</th><th>% Executado</th>' +
+      (temEtapaMaoDeObra ? '<th>Medir por HH</th>' : '') +
+      (podeEditar ? '<th>Ações</th>' : '') + '</tr></thead><tbody>';
+
+    itens.forEach(function (it) {
+      html += '<tr>' +
+        '<td>' + escaparHtml(it.numero) + ' — ' + escaparHtml(it.nome) + '</td>';
+      if (podeEditar) {
+        html += '<td><input type="date" id="cron-ini-prev-' + it.id + '" value="' + it.dataInicioPrevista + '" style="width:140px;"></td>' +
+          '<td><input type="date" id="cron-fim-prev-' + it.id + '" value="' + it.dataFimPrevista + '" style="width:140px;"></td>' +
+          '<td>' + (it.dataInicioReal || '—') + '</td><td>' + (it.dataFimReal || '—') + '</td>' +
+          '<td>' + formatarPercentual_(it.percentualConcluido) + '%</td>';
+      } else {
+        html += '<td>' + (it.dataInicioPrevista || '—') + '</td><td>' + (it.dataFimPrevista || '—') + '</td>' +
+          '<td>' + (it.dataInicioReal || '—') + '</td><td>' + (it.dataFimReal || '—') + '</td>' +
+          '<td>' + formatarPercentual_(it.percentualConcluido) + '%</td>';
+      }
+      if (temEtapaMaoDeObra) {
+        if (it.temItensMaoDeObra) {
+          html += '<td><input type="checkbox" style="width:auto;"' + (it.apontarPorHoras ? ' checked' : '') +
+            (podeEditar ? '' : ' disabled') +
+            ' onchange="alternarApontarPorHoras_(\'' + it.id + '\', this.checked)" title="Quando marcado, a quantidade dos itens de mão de obra dessa etapa é calculada automaticamente pela soma das horas apontadas em cada RDO, em vez de digitada manualmente.">' +
+            (it.apontarPorHoras && podeEditar
+              ? ' <a href="#" onclick="abrirConfigApontamentoPorHoras_(\'' + it.id + '\'); return false;" style="font-size:12px; margin-left:4px;">Configurar</a>'
+              : '') +
+            '</td>';
+        } else {
+          html += '<td>—</td>';
+        }
+      }
+      if (podeEditar) {
+        html += '<td><button class="botao-secundario" onclick="salvarEtapaCronograma_(\'' + it.id + '\')">Salvar</button></td>';
+      }
+      html += '</tr>';
+    });
+    html += '</tbody></table></div>' +
+      '<p style="font-size:12px; color:var(--texto-suave); margin-top:8px;">As datas e o percentual "Real" são atualizados automaticamente a partir dos apontamentos lançados no Diário de Obra.' +
+      (temEtapaMaoDeObra ? ' "Medir por HH" preenche a quantidade executada de itens de mão de obra automaticamente pelas horas apontadas em cada RDO (útil em contratos de fornecimento de mão de obra).' : '') +
+      '</p></div>';
+
+    document.getElementById('proj-subconteudo').innerHTML = html;
+  }
+
+  function salvarEtapaCronograma_(projetoEtapaId) {
+    var dados = {
+      dataInicioPrevista: document.getElementById('cron-ini-prev-' + projetoEtapaId).value,
+      dataFimPrevista: document.getElementById('cron-fim-prev-' + projetoEtapaId).value
+    };
+    google.script.run
+      .withSuccessHandler(function () {
+        mostrarAviso('Datas planejadas atualizadas.', 'sucesso');
+        recarregarProjetoAtual_();
+      })
+      .withFailureHandler(mostrarErroGeral)
+      .atualizarCronogramaEtapa(ESTADO.token, projetoEtapaId, dados);
+  }
+
+  function alternarApontarPorHoras_(projetoEtapaId, ativo) {
+    google.script.run
+      .withSuccessHandler(function () {
+        mostrarAviso(ativo ? 'Apontamento automático por horas ativado.' : 'Apontamento automático por horas desativado.', 'sucesso');
+        carregarCronograma_();
+      })
+      .withFailureHandler(mostrarErroGeral)
+      .definirApontarPorHorasEtapa(ESTADO.token, projetoEtapaId, ativo);
+  }
+
+  function abrirConfigApontamentoPorHoras_(projetoEtapaId) {
+    document.getElementById('proj-subconteudo').innerHTML = 'Carregando...';
+    google.script.run
+      .withSuccessHandler(function (cfg) { desenharConfigApontamentoPorHoras_(projetoEtapaId, cfg); })
+      .withFailureHandler(mostrarErroGeral)
+      .obterConfigApontamentoPorHoras(ESTADO.token, projetoEtapaId);
+  }
+
+  function desenharConfigApontamentoPorHoras_(projetoEtapaId, cfg) {
+    var html = '<div class="cartao">' +
+      '<button class="botao-secundario" onclick="carregarCronograma_()">← Voltar ao cronograma</button>' +
+      '<h3>Quem conta em cada item — ' + escaparHtml(cfg.etapaNumero) + ' ' + escaparHtml(cfg.etapaNome) + '</h3>' +
+      '<p style="color:var(--texto-suave); font-size:13px;">Marque, para cada item de mão de obra do orçamento, quais funcionários têm suas horas apontadas em cada RDO somadas automaticamente naquele item. Um funcionário de uma função (ex: soldador) só deve ser marcado no item de soldador, não no de mecânico.</p>';
+
+    if (cfg.itens.length === 0) {
+      html += '<p style="color:var(--texto-suave);">Esta etapa não tem itens de mão de obra no orçamento.</p></div>';
+      document.getElementById('proj-subconteudo').innerHTML = html;
+      return;
+    }
+
+    cfg.itens.forEach(function (item) {
+      html += '<div style="border:1px solid var(--borda, #e4e7ec); border-radius:8px; padding:10px; margin-bottom:10px;">' +
+        '<strong>' + escaparHtml(item.descricao) + '</strong> <span style="color:var(--texto-suave); font-size:12px;">(' + item.quantidadeVendida + ' ' + escaparHtml(item.unidade || '') + ' vendidos)</span>' +
+        '<div style="display:flex; flex-wrap:wrap; gap:10px; margin-top:8px;">';
+      if (cfg.funcionariosAtivos.length === 0) {
+        html += '<span style="color:var(--texto-suave); font-size:13px;">Nenhum funcionário ativo cadastrado no RH.</span>';
+      }
+      cfg.funcionariosAtivos.forEach(function (f) {
+        var marcado = item.funcionarioIds.indexOf(f.id) !== -1;
+        html += '<label style="display:flex; align-items:center; gap:4px; font-weight:400; font-size:13px; margin:0;">' +
+          '<input type="checkbox" class="cfg-hh-func" data-item-id="' + item.id + '" value="' + f.id + '" style="width:auto;"' + (marcado ? ' checked' : '') + '> ' +
+          escaparHtml(f.nome) + '</label>';
+      });
+      html += '</div></div>';
+    });
+
+    html += '<button class="botao-primario" onclick="salvarConfigApontamentoPorHoras_(\'' + projetoEtapaId + '\')">Salvar configuração</button>' +
+      '</div>';
+    document.getElementById('proj-subconteudo').innerHTML = html;
+  }
+
+  function salvarConfigApontamentoPorHoras_(projetoEtapaId) {
+    var itensPorId = {};
+    document.querySelectorAll('.cfg-hh-func').forEach(function (chk) {
+      var itemId = chk.dataset.itemId;
+      if (!itensPorId[itemId]) itensPorId[itemId] = [];
+      if (chk.checked) itensPorId[itemId].push(chk.value);
+    });
+    var itensConfig = Object.keys(itensPorId).map(function (itemId) {
+      return { orcamentoItemId: itemId, funcionarioIds: itensPorId[itemId] };
+    });
+    google.script.run
+      .withSuccessHandler(function () {
+        mostrarAviso('Configuração salva.', 'sucesso');
+        carregarCronograma_();
+      })
+      .withFailureHandler(mostrarErroGeral)
+      .salvarConfigApontamentoPorHoras(ESTADO.token, projetoEtapaId, itensConfig);
+  }
+
+  function exportarCronogramaPdf_(botao) {
+    var janela = window.open('', '_blank');
+    botao.disabled = true;
+    var textoOriginal = botao.textContent;
+    botao.textContent = 'Gerando PDF...';
+    google.script.run
+      .withSuccessHandler(function (res) {
+        botao.disabled = false; botao.textContent = textoOriginal;
+        if (janela) janela.location = res.url; else window.open(res.url, '_blank');
+      })
+      .withFailureHandler(function (erro) {
+        botao.disabled = false; botao.textContent = textoOriginal;
+        if (janela) janela.close();
+        mostrarErroGeral(erro);
+      })
+      .exportarCronogramaPdf(ESTADO.token, PROJETO_ATUAL.id);
+  }
+
+  // ---------- Aba: Diário de Obra (executado) ----------
+
+  function carregarDiarioObra_() {
+    document.getElementById('proj-subconteudo').innerHTML = 'Carregando diário de obra...';
+    RDO_EDITANDO_ID = null;
+    google.script.run
+      .withSuccessHandler(function (resultado) {
+        RDO_ETAPAS_DISPONIVEIS = resultado.etapas || [];
+        RDO_FUNCIONARIOS_ATIVOS = resultado.funcionariosAtivos || [];
+        RDO_DIARIOS_CACHE = resultado.diarios || [];
+        desenharDiarioObra_(RDO_DIARIOS_CACHE);
+      })
+      .withFailureHandler(mostrarErroGeral)
+      .obterDadosDiarioObra(ESTADO.token, PROJETO_ATUAL.id);
+  }
+
+  function formularioRdoHtml_(diarioEditando) {
+    var editando = !!diarioEditando;
+    var mapaEtapasApontadas = {};
+    if (editando) {
+      (diarioEditando.etapas || []).forEach(function (ea) { mapaEtapasApontadas[ea.projetoEtapaId] = ea; });
+    }
+
+    var html = '<h3 style="margin-top:0;">' + (editando ? 'Editar RDO nº ' + diarioEditando.numero : 'Novo RDO') + '</h3>' +
+      '<label>Data</label><input type="date" id="rdo-data" value="' + (editando ? diarioEditando.dataIso : new Date().toISOString().slice(0, 10)) + '">' +
+      '<label>Clima</label><select id="rdo-clima">' +
+      ['Bom', 'Nublado', 'Chuva', 'Chuva forte (impraticável)'].map(function (c) {
+        return '<option value="' + c + '"' + (editando && diarioEditando.clima === c ? ' selected' : '') + '>' + c + '</option>';
+      }).join('') +
+      '</select>' +
+      '<label style="display:flex; align-items:center; gap:6px; font-weight:400; margin-top:8px;">' +
+      '<input type="checkbox" id="rdo-ehferiado" style="width:auto;"' + (editando && diarioEditando.ehFeriado ? ' checked' : '') + '> É feriado (aplica hora extra 100% na mão de obra apontada)</label>' +
+      '<label>Efetivo (mão de obra no dia)</label><input type="text" id="rdo-efetivo" placeholder="Ex: 4 pedreiros, 2 ajudantes" value="' + (editando ? escaparHtml(diarioEditando.efetivo || '') : '') + '">';
+
+    if (!editando) {
+      html += '<div style="margin-top:8px;">' +
+        '<label style="margin-bottom:2px;">Replicar este RDO para outras datas (opcional)</label>' +
+        '<p style="color:var(--texto-suave); font-size:12px; margin:-2px 0 6px;">Registra um RDO idêntico (mesmas etapas, horários e funcionários) em cada data adicionada abaixo, além da data principal. Fotos anexadas ficam só na data principal.</p>' +
+        '<div id="rdo-datas-extras"></div>' +
+        '<button class="botao-secundario" style="width:auto;" onclick="adicionarDataExtraRdo_()">+ Adicionar data</button>' +
+        '</div>';
+    }
+
+    html += '<label>Mão de Obra Apontada (calcula o custo realizado automaticamente)</label>' +
+      '<p style="color:var(--texto-suave); font-size:12px; margin:-6px 0 8px;">Preencha 2ª Entrada/Saída só se houve intervalo (almoço). Sem intervalo, deixe em branco — considera 1ª Entrada até 1ª Saída como o turno todo.</p>' +
+      '<div id="rdo-mdo-linhas"></div>' +
+      '<div id="rdo-resumo-horas"></div>' +
+      (RDO_FUNCIONARIOS_ATIVOS.length > 0
+        ? '<button class="botao-secundario" style="width:auto; margin-top:6px;" onclick="adicionarLinhaMaoDeObraRdo_()">+ Adicionar funcionário</button>'
+        : '<p style="color:var(--texto-suave); font-size:13px;">Nenhum funcionário ativo cadastrado no RH.</p>');
+
+    html += '<label style="margin-top:14px;">Etapas executadas ' + (editando ? 'neste RDO' : 'hoje') + '</label>' +
+      '<div style="border:1px solid var(--borda, #e4e7ec); border-radius:8px; padding:10px;">';
+    if (RDO_ETAPAS_DISPONIVEIS.length === 0) {
+      html += '<p style="color:var(--texto-suave); font-size:13px; margin:0;">Nenhuma etapa no cronograma.</p>';
+    }
+    RDO_ETAPAS_DISPONIVEIS.forEach(function (et) {
+      if (et.apontarPorHoras) {
+        html += '<div style="padding:6px 0; border-bottom:1px solid var(--fundo-suave, #eef1f5); font-size:13px; color:var(--texto-suave);">' +
+          '📊 ' + escaparHtml(et.numero) + ' — ' + escaparHtml(et.nome) + ': quantidade calculada automaticamente pela soma das horas de mão de obra apontadas acima.' +
+          '</div>';
+        return;
+      }
+      var apontamento = mapaEtapasApontadas[et.projetoEtapaId];
+      var marcado = !!apontamento;
+      var descricaoValor = apontamento ? apontamento.descricao : '';
+      var percentualValor = apontamento ? apontamento.percentualAcumulado : et.percentualAtual;
+      var percentualMinimo = editando ? 0 : et.percentualAtual;
+      var temItensOrcamento = et.itensOrcamento && et.itensOrcamento.length > 0;
+      var mapaQuantidadesApontadas = {};
+      var modoQuantidade = false;
+      if (apontamento && apontamento.itens && apontamento.itens.length > 0) {
+        modoQuantidade = true;
+        apontamento.itens.forEach(function (it) { mapaQuantidadesApontadas[it.orcamentoItemId] = it.quantidade; });
+      }
+
+      html += '<div style="display:flex; flex-direction:column; gap:4px; padding:6px 0; border-bottom:1px solid var(--fundo-suave, #eef1f5);">' +
+        '<div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">' +
+        '<label style="display:flex; align-items:center; gap:6px; margin:0; flex:1; min-width:180px;">' +
+        '<input type="checkbox" id="rdo-et-chk-' + et.projetoEtapaId + '" onchange="alternarEtapaRdo_(\'' + et.projetoEtapaId + '\')" style="width:auto;"' + (marcado ? ' checked' : '') + '>' +
+        '<span>' + escaparHtml(et.numero) + ' — ' + escaparHtml(et.nome) + ' <span style="color:var(--texto-suave); font-size:12px;">(' + formatarPercentual_(et.percentualAtual) + '% até agora)</span></span>' +
+        '</label>' +
+        '<input type="text" id="rdo-et-desc-' + et.projetoEtapaId + '" placeholder="O que foi feito nessa etapa" value="' + escaparHtml(descricaoValor) + '"' + (marcado ? '' : ' disabled') + ' style="flex:2; min-width:180px; margin:0;">' +
+        '<input type="number" id="rdo-et-pct-' + et.projetoEtapaId + '" min="' + percentualMinimo + '" max="100" value="' + formatarPercentual_(percentualValor) + '"' + (marcado ? '' : ' disabled') + (modoQuantidade ? ' readonly' : '') + ' style="width:70px; margin:0;" title="% acumulado até hoje (calculado automaticamente quando aponta por quantidade)">' +
+        '</div>';
+
+      if (temItensOrcamento) {
+        html += '<div style="display:flex; align-items:center; gap:14px; margin-left:26px; font-size:12px;">' +
+          '<label style="margin:0; font-weight:400; display:flex; align-items:center; gap:4px;">' +
+          '<input type="radio" name="rdo-et-modo-' + et.projetoEtapaId + '" id="rdo-et-modo-percentual-' + et.projetoEtapaId + '" style="width:auto;"' + (!modoQuantidade ? ' checked' : '') + (marcado ? '' : ' disabled') + ' onchange="alternarModoEtapaRdo_(\'' + et.projetoEtapaId + '\')"> Percentual</label>' +
+          '<label style="margin:0; font-weight:400; display:flex; align-items:center; gap:4px;">' +
+          '<input type="radio" name="rdo-et-modo-' + et.projetoEtapaId + '" id="rdo-et-modo-quantidade-' + et.projetoEtapaId + '" style="width:auto;"' + (modoQuantidade ? ' checked' : '') + (marcado ? '' : ' disabled') + ' onchange="alternarModoEtapaRdo_(\'' + et.projetoEtapaId + '\')"> Quantidade por item</label>' +
+          '</div>';
+
+        html += '<div id="rdo-et-itens-' + et.projetoEtapaId + '" style="margin-left:26px; display:' + (marcado && modoQuantidade ? 'block' : 'none') + ';">';
+        et.itensOrcamento.forEach(function (item) {
+          var qtdApontada = mapaQuantidadesApontadas[item.id] || 0;
+          var acumuladoBase = Math.max(0, item.quantidadeAcumulada - qtdApontada);
+          html += '<div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; padding:3px 0; font-size:12px;">' +
+            '<span style="flex:1; min-width:160px;">' + escaparHtml(item.descricao) + ' <span style="color:var(--texto-suave);">(' + escaparHtml(item.unidade || '') + ')</span></span>' +
+            '<span style="color:var(--texto-suave);" id="rdo-et-item-acum-' + et.projetoEtapaId + '-' + item.id + '">' + textoAcumuladoItemRdo_(item.quantidadeVendida, item.quantidadeAcumulada) + '</span>' +
+            '<input type="number" min="0" step="any" class="rdo-et-item-qtd" data-projeto-etapa-id="' + et.projetoEtapaId + '" data-item-id="' + item.id + '" data-item-vendido="' + item.quantidadeVendida + '" data-item-acumulado="' + acumuladoBase + '" id="rdo-et-item-' + et.projetoEtapaId + '-' + item.id + '" value="' + (qtdApontada || '') + '" placeholder="Executado hoje" style="width:110px; margin:0;" oninput="atualizarAcumuladoItemRdo_(this)">' +
+            '</div>';
+        });
+        html += '</div>';
+      }
+
+      html += '</div>';
+    });
+    html += '</div>';
+
+    html += '<label>Atividades Gerais (opcional se já apontou etapas acima)</label><textarea id="rdo-atividades" rows="2">' + (editando ? escaparHtml(diarioEditando.atividades || '') : '') + '</textarea>' +
+      '<label>Ocorrências</label><textarea id="rdo-ocorrencias" rows="2" placeholder="Opcional">' + (editando ? escaparHtml(diarioEditando.ocorrencias || '') : '') + '</textarea>';
+
+    if (editando && diarioEditando.fotos && diarioEditando.fotos.length > 0) {
+      html += '<label>Fotos já anexadas</label><div id="rdo-fotos-ed" style="margin-bottom:8px;">' + fotosRdoHtml_(diarioEditando, true) + '</div>';
+    }
+
+    html += '<label>' + (editando ? 'Adicionar mais fotos' : 'Fotos') + '</label><input type="file" id="rdo-fotos" accept="image/*" multiple onchange="prepararFotosRdo_(this)">' +
+      '<div id="rdo-fotos-preview" style="display:flex; gap:8px; flex-wrap:wrap; margin-top:8px;"></div>' +
+      '<div id="rdo-erro" class="mensagem-erro"></div>' +
+      '<button class="botao-primario" style="width:auto; margin-top:10px;" onclick="salvarDiarioObra_()">' + (editando ? 'Salvar Alterações' : 'Registrar RDO') + '</button>' +
+      (editando ? ' <button class="botao-secundario" style="width:auto; margin-top:10px;" onclick="cancelarEdicaoRdo_()">Cancelar</button>' : '');
+
+    return html;
+  }
+
+  function preencherLinhasMaoDeObraRdo_(maoDeObra) {
+    (maoDeObra || []).forEach(function (m) {
+      adicionarLinhaMaoDeObraRdo_();
+      var linhas = document.querySelectorAll('.rdo-mdo-linha');
+      var linha = linhas[linhas.length - 1];
+      linha.querySelector('.rdo-mdo-funcionario').value = m.funcionarioId;
+      linha.querySelector('.rdo-mdo-entrada1').value = m.entrada1 || '';
+      linha.querySelector('.rdo-mdo-saida1').value = m.saida1 || '';
+      linha.querySelector('.rdo-mdo-entrada2').value = m.entrada2 || '';
+      linha.querySelector('.rdo-mdo-saida2').value = m.saida2 || '';
+    });
+  }
+
+  function abrirEdicaoRdo_(diarioId) {
+    var diario = RDO_DIARIOS_CACHE.filter(function (d) { return d.id === diarioId; })[0];
+    if (!diario) return;
+    RDO_EDITANDO_ID = diarioId;
+    RDO_FOTOS_PENDENTES = [];
+    var card = document.getElementById('rdo-formulario-card');
+    card.innerHTML = formularioRdoHtml_(diario);
+    preencherLinhasMaoDeObraRdo_(diario.maoDeObra);
+    card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
+  function cancelarEdicaoRdo_() {
+    RDO_EDITANDO_ID = null;
+    RDO_FOTOS_PENDENTES = [];
+    document.getElementById('rdo-formulario-card').innerHTML = formularioRdoHtml_(null);
+  }
+
+  function desenharDiarioObra_(diarios) {
+    var podeCriar = ESTADO.usuario.permissoes.projetos.criar;
+    var podeEditar = ESTADO.usuario.permissoes.projetos.editar;
+    RDO_FOTOS_PENDENTES = [];
+
+    var html = '';
+    if (podeCriar || podeEditar) {
+      html += '<div class="cartao" id="rdo-formulario-card"></div>';
+    }
+
+    html += '<div class="cartao"><h3 style="margin-top:0;">Histórico</h3>';
+    if (diarios.length === 0) {
+      html += '<p style="color:var(--texto-suave);">Nenhum RDO registrado ainda.</p>';
+    }
+    diarios.forEach(function (d) {
+      var temEtapaMedida = (d.etapas || []).some(function (ea) { return ea.medido; });
+      html += '<div style="border-top:1px solid var(--borda, #e4e7ec); padding:14px 0;">' +
+        '<div style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:6px;">' +
+        '<strong>RDO nº ' + d.numero + ' — ' + escaparHtml(d.data) + '</strong>' +
+        '<div style="display:flex; align-items:center; gap:8px;">' +
+        (d.ehFeriado ? '<span class="selo selo-inativo">Feriado</span>' : '') +
+        '<span class="selo">' + escaparHtml(d.clima || '') + '</span>' +
+        (podeEditar ? (temEtapaMedida
+          ? '<span class="selo" title="Já teve etapa medida — não pode mais editar">Já medido</span>'
+          : '<button class="botao-secundario" onclick="abrirEdicaoRdo_(\'' + d.id + '\')" style="padding:4px 10px; font-size:12px;">Editar</button>') : '') +
+        '<button class="botao-secundario" onclick="exportarRdoPdf_(this, \'' + d.id + '\')" style="padding:4px 10px; font-size:12px;">Exportar PDF</button>' +
+        '</div></div>' +
+        (d.efetivo ? '<p style="margin:6px 0 0;"><strong>Efetivo:</strong> ' + escaparHtml(d.efetivo) + '</p>' : '') +
+        (d.atividades ? '<p style="margin:6px 0 0;"><strong>Atividades gerais:</strong> ' + escaparHtml(d.atividades) + '</p>' : '') +
+        (d.ocorrencias ? '<p style="margin:6px 0 0;"><strong>Ocorrências:</strong> ' + escaparHtml(d.ocorrencias) + '</p>' : '');
+
+      if (d.maoDeObra && d.maoDeObra.length > 0) {
+        html += '<div style="margin-top:8px;"><strong style="font-size:13px;">Mão de obra apontada:</strong>' +
+          '<ul style="margin:4px 0 0; padding-left:18px;">';
+        d.maoDeObra.forEach(function (m) {
+          var horario = formatarHorarioTrabalhado_(m) + ' — ';
+          html += '<li style="font-size:13px; margin-bottom:2px;">' + escaparHtml(m.nomeFuncionario) + ' — ' + horario + m.horas + 'h = <strong>' + formatarMoeda(m.custoTotal) + '</strong>' +
+            '<br><span style="color:var(--texto-suave); font-size:12px;">' + formatarDetalhamentoHoras_(m) + '</span></li>';
+        });
+        html += '</ul><p style="font-size:13px; margin:4px 0 0;"><strong>Custo total do dia: ' + formatarMoeda(d.custoMaoDeObraTotal) + '</strong></p></div>';
+      }
+
+      if (d.etapas && d.etapas.length > 0) {
+        html += '<div style="margin-top:8px;"><strong style="font-size:13px;">Etapas apontadas:</strong>' +
+          '<ul style="margin:4px 0 0; padding-left:18px;">';
+        d.etapas.forEach(function (ea) {
+          var itensHtml = '';
+          if (ea.itens && ea.itens.length > 0) {
+            itensHtml = '<ul style="margin:2px 0 6px; padding-left:16px;">' +
+              ea.itens.map(function (item) {
+                return '<li style="font-size:12px; color:var(--texto-suave);">' + escaparHtml(item.descricao) + ': ' +
+                  item.quantidade + ' ' + escaparHtml(item.unidade || '') + ' executadas neste RDO</li>';
+              }).join('') + '</ul>';
+          }
+          html += '<li style="font-size:13px; margin-bottom:2px;">' + escaparHtml(ea.nomeEtapa) + ' — ' + escaparHtml(ea.descricao) +
+            ' <strong>(' + formatarPercentual_(ea.percentualAcumulado) + '% acumulado)</strong> ' +
+            (ea.medido ? '<span class="selo selo-ativo">Já medido</span>' : '<span class="selo">Não medido</span>') +
+            itensHtml + '</li>';
+        });
+        html += '</ul></div>';
+      }
+
+      if (d.fotos && d.fotos.length > 0) {
+        html += '<div id="rdo-fotos-' + d.id + '" style="margin-top:8px;">' + fotosRdoHtml_(d, podeEditar) + '</div>';
+      }
+      html += '</div>';
+    });
+    html += '</div>';
+
+    document.getElementById('proj-subconteudo').innerHTML = html;
+    if (podeCriar) document.getElementById('rdo-formulario-card').innerHTML = formularioRdoHtml_(null);
+  }
+
+  function formatarHorarioTrabalhado_(m) {
+    if (!m.entrada1 || !m.saida1) return '';
+    var texto = m.entrada1 + ' às ' + m.saida1;
+    if (m.entrada2 && m.saida2) texto += ' e ' + m.entrada2 + ' às ' + m.saida2;
+    return texto;
+  }
+
+  function formatarDetalhamentoHoras_(m) {
+    var partes = [];
+    if (m.horasNormais > 0) partes.push(m.horasNormais + 'h normal');
+    if (m.horasExtra50 > 0) partes.push(m.horasExtra50 + 'h extra 50%');
+    if (m.horasExtra100 > 0) partes.push(m.horasExtra100 + 'h extra 100%');
+    var texto = partes.join(' + ') || (m.horas + 'h normal');
+    if (m.horasNoturnas > 0) texto += ' · inclui ' + m.horasNoturnas + 'h noturno (+35%)';
+    return texto;
+  }
+
+  function adicionarLinhaMaoDeObraRdo_() {
+    var container = document.getElementById('rdo-mdo-linhas');
+    var linha = document.createElement('div');
+    linha.className = 'rdo-mdo-linha';
+    linha.style.cssText = 'display:flex; gap:10px; align-items:center; margin-bottom:10px; flex-wrap:wrap; padding-bottom:8px; border-bottom:1px dashed var(--borda, #e4e7ec);';
+    linha.innerHTML =
+      '<select class="rdo-mdo-funcionario" style="flex:1; min-width:200px;">' +
+      RDO_FUNCIONARIOS_ATIVOS.map(function (f) {
+        return '<option value="' + f.id + '">' + escaparHtml(f.nome) + ' (' + escaparHtml(f.nomeFuncao) + ')</option>';
+      }).join('') +
+      '</select>' +
+      '<label style="margin:0; font-weight:400; font-size:12px; display:flex; align-items:center; gap:4px;">1ª Entrada' +
+      '<input type="time" class="rdo-mdo-entrada1" style="margin:0; width:100px;"></label>' +
+      '<label style="margin:0; font-weight:400; font-size:12px; display:flex; align-items:center; gap:4px;">1ª Saída' +
+      '<input type="time" class="rdo-mdo-saida1" style="margin:0; width:100px;"></label>' +
+      '<label style="margin:0; font-weight:400; font-size:12px; display:flex; align-items:center; gap:4px;">2ª Entrada' +
+      '<input type="time" class="rdo-mdo-entrada2" style="margin:0; width:100px;"></label>' +
+      '<label style="margin:0; font-weight:400; font-size:12px; display:flex; align-items:center; gap:4px;">2ª Saída' +
+      '<input type="time" class="rdo-mdo-saida2" style="margin:0; width:100px;"></label>' +
+      '<button class="botao-secundario" title="Copiar os horários desta linha para todos os outros funcionários lançados" onclick="replicarHorarioMaoDeObra_(this)">Replicar horário p/ todos</button>' +
+      '<button class="botao-perigo" onclick="this.parentElement.remove();">Remover</button>';
+    container.appendChild(linha);
+  }
+
+  function replicarHorarioMaoDeObra_(botao) {
+    var linhaOrigem = botao.closest('.rdo-mdo-linha');
+    var entrada1 = linhaOrigem.querySelector('.rdo-mdo-entrada1').value;
+    var saida1 = linhaOrigem.querySelector('.rdo-mdo-saida1').value;
+    if (!entrada1 || !saida1) {
+      mostrarAviso('Preencha ao menos a 1ª Entrada e 1ª Saída desta linha antes de replicar.', 'erro');
+      return;
+    }
+    var entrada2 = linhaOrigem.querySelector('.rdo-mdo-entrada2').value;
+    var saida2 = linhaOrigem.querySelector('.rdo-mdo-saida2').value;
+    var qtd = 0;
+    Array.prototype.forEach.call(document.querySelectorAll('.rdo-mdo-linha'), function (linha) {
+      if (linha === linhaOrigem) return;
+      linha.querySelector('.rdo-mdo-entrada1').value = entrada1;
+      linha.querySelector('.rdo-mdo-saida1').value = saida1;
+      linha.querySelector('.rdo-mdo-entrada2').value = entrada2;
+      linha.querySelector('.rdo-mdo-saida2').value = saida2;
+      qtd++;
+    });
+    mostrarAviso(qtd > 0 ? 'Horário replicado para ' + qtd + ' funcionário(s).' : 'Só há esse funcionário lançado — nada para replicar.', 'sucesso');
+  }
+
+  function adicionarDataExtraRdo_() {
+    var container = document.getElementById('rdo-datas-extras');
+    var linha = document.createElement('div');
+    linha.className = 'rdo-data-extra-linha';
+    linha.style.cssText = 'display:flex; gap:8px; align-items:center; margin-bottom:6px;';
+    linha.innerHTML =
+      '<input type="date" class="rdo-data-extra" style="margin:0; width:auto;">' +
+      '<button class="botao-perigo" onclick="this.parentElement.remove();">Remover</button>';
+    container.appendChild(linha);
+  }
+
+  function alternarEtapaRdo_(projetoEtapaId) {
+    var marcado = document.getElementById('rdo-et-chk-' + projetoEtapaId).checked;
+    document.getElementById('rdo-et-desc-' + projetoEtapaId).disabled = !marcado;
+    document.getElementById('rdo-et-pct-' + projetoEtapaId).disabled = !marcado;
+    var radioPct = document.getElementById('rdo-et-modo-percentual-' + projetoEtapaId);
+    var radioQtd = document.getElementById('rdo-et-modo-quantidade-' + projetoEtapaId);
+    if (radioPct) radioPct.disabled = !marcado;
+    if (radioQtd) radioQtd.disabled = !marcado;
+    var container = document.getElementById('rdo-et-itens-' + projetoEtapaId);
+    if (container) container.style.display = (marcado && radioQtd && radioQtd.checked) ? 'block' : 'none';
+  }
+
+  function alternarModoEtapaRdo_(projetoEtapaId) {
+    var radioQtd = document.getElementById('rdo-et-modo-quantidade-' + projetoEtapaId);
+    var modoQuantidade = !!(radioQtd && radioQtd.checked);
+    var container = document.getElementById('rdo-et-itens-' + projetoEtapaId);
+    if (container) container.style.display = modoQuantidade ? 'block' : 'none';
+    var pct = document.getElementById('rdo-et-pct-' + projetoEtapaId);
+    if (pct) pct.readOnly = modoQuantidade;
+  }
+
+  // Contratado x executado sempre em unidade e em %, sem travar em 100 — passar do contratado
+  // aparece como 110%, 120% etc., não como "completo" escondendo o quanto passou.
+  function textoAcumuladoItemRdo_(vendido, acumulado) {
+    var pct = vendido > 0 ? Math.round((acumulado / vendido) * 100) : 0;
+    return 'contratado: ' + vendido + ' · executado: ' + acumulado + ' (' + pct + '%)';
+  }
+
+  function atualizarAcumuladoItemRdo_(input) {
+    var vendido = Number(input.getAttribute('data-item-vendido')) || 0;
+    var acumuladoBase = Number(input.getAttribute('data-item-acumulado')) || 0;
+    var qtd = Number(input.value) || 0;
+    var span = document.getElementById('rdo-et-item-acum-' + input.getAttribute('data-projeto-etapa-id') + '-' + input.getAttribute('data-item-id'));
+    if (span) span.textContent = textoAcumuladoItemRdo_(vendido, acumuladoBase + qtd);
+  }
+
+  function exportarRdoPdf_(botao, diarioId) {
+    var janela = window.open('', '_blank');
+    botao.disabled = true;
+    var textoOriginal = botao.textContent;
+    botao.textContent = 'Gerando...';
+    google.script.run
+      .withSuccessHandler(function (res) {
+        botao.disabled = false; botao.textContent = textoOriginal;
+        if (janela) janela.location = res.url; else window.open(res.url, '_blank');
+      })
+      .withFailureHandler(function (erro) {
+        botao.disabled = false; botao.textContent = textoOriginal;
+        if (janela) janela.close();
+        mostrarErroGeral(erro);
+      })
+      .exportarDiarioObraPdf(ESTADO.token, PROJETO_ATUAL.id, diarioId);
+  }
+
+  // Miniaturas das fotos de um RDO. Com "podeEditar": ✕ apaga a foto (vai para a lixeira do Drive) e a caixa
+  // "Medição" escolhe se a foto entra no PDF da medição (desmarcada continua salva no RDO).
+  function fotosRdoHtml_(d, podeEditar) {
+    var fotos = d.fotos || [];
+    var naMed = fotos.filter(function (f) { return f.medicao !== false; }).length;
+    var topo = podeEditar && fotos.length ? '<label style="display:flex; align-items:center; gap:6px; font-size:12px; margin:0 0 6px; cursor:pointer;">' +
+      '<input type="checkbox" style="width:auto; margin:0;"' + (naMed === fotos.length ? ' checked' : '') + ' onchange="marcarTodasFotosMedicaoRdo_(this, \'' + d.id + '\')"> ' +
+      '<strong>Todas na medição</strong> <span style="color:var(--texto-suave);">(' + naMed + ' de ' + fotos.length + ' vão para o PDF da medição)</span></label>' : '';
+    return topo + '<div style="display:flex; gap:8px; flex-wrap:wrap;">' + fotos.map(function (f) {
+      var mini = f.id ? 'https://drive.google.com/thumbnail?id=' + encodeURIComponent(f.id) + '&sz=w200' : '';
+      var fora = f.medicao === false;
+      return '<div style="position:relative; width:84px;">' +
+        '<a href="' + escaparHtml(f.url || '#') + '" target="_blank" title="' + escaparHtml(f.nome || '') + '">' +
+        (mini ? '<img src="' + mini + '" style="width:84px; height:84px; object-fit:cover; border-radius:6px; background:#e4e7ec; display:block;' + (fora ? ' opacity:.45;' : '') + '" onerror="this.style.opacity=.3">' : '<span style="font-size:12px;">📷 ' + escaparHtml(f.nome || 'foto') + '</span>') + '</a>' +
+        (podeEditar && f.id ? '<button type="button" title="Apagar foto" onclick="apagarFotoRdo_(this, \'' + d.id + '\', \'' + f.id + '\')" style="position:absolute; top:3px; right:3px; width:24px; height:24px; border:0; border-radius:50%; background:rgba(0,0,0,.65); color:#fff; font-size:13px; line-height:24px; padding:0; cursor:pointer;">✕</button>' +
+          '<label style="display:flex; align-items:center; gap:4px; font-size:11px; margin:3px 0 0; cursor:pointer;"><input type="checkbox" class="rdo-foto-med" data-foto="' + f.id + '" style="width:auto; margin:0;"' + (fora ? '' : ' checked') + ' onchange="marcarFotoMedicaoRdo_(this, \'' + d.id + '\')"> Medição</label>' : '') +
+        '</div>';
+    }).join('') + '</div>';
+  }
+
+  function redesenharFotosRdo_(d) {
+    var lista = document.getElementById('rdo-fotos-' + d.id);
+    if (lista) lista.innerHTML = (d.fotos || []).length ? fotosRdoHtml_(d, true) : '';
+    var ed = document.getElementById('rdo-fotos-ed');
+    if (ed && RDO_EDITANDO_ID === d.id) ed.innerHTML = (d.fotos || []).length ? fotosRdoHtml_(d, true) : '<span style="font-size:12px; color:var(--texto-suave);">Nenhuma foto.</span>';
+  }
+
+  function salvarFotosMedicaoRdo_(d, ids) {
+    var antes = JSON.stringify(d.fotos || []);
+    var marc = {}; ids.forEach(function (id) { marc[id] = true; });
+    (d.fotos || []).forEach(function (f) { if (marc[String(f.id)]) delete f.medicao; else f.medicao = false; });
+    redesenharFotosRdo_(d);
+    google.script.run
+      .withSuccessHandler(function (res) { if (res && res.fotos) { d.fotos = res.fotos; redesenharFotosRdo_(d); } })
+      .withFailureHandler(function (erro) { d.fotos = JSON.parse(antes); redesenharFotosRdo_(d); mostrarErroGeral(erro); })
+      .marcarFotosMedicaoDiarioObra(ESTADO.token, PROJETO_ATUAL.id, d.id, ids);
+  }
+
+  function marcarFotoMedicaoRdo_(caixa, diarioId) {
+    var d = RDO_DIARIOS_CACHE.filter(function (x) { return x.id === diarioId; })[0];
+    if (!d) return;
+    var ids = (d.fotos || []).filter(function (f) { return f.medicao !== false; }).map(function (f) { return String(f.id); });
+    var id = caixa.getAttribute('data-foto');
+    ids = ids.filter(function (x) { return x !== id; });
+    if (caixa.checked) ids.push(id);
+    salvarFotosMedicaoRdo_(d, ids);
+  }
+
+  function marcarTodasFotosMedicaoRdo_(caixa, diarioId) {
+    var d = RDO_DIARIOS_CACHE.filter(function (x) { return x.id === diarioId; })[0];
+    if (!d) return;
+    salvarFotosMedicaoRdo_(d, caixa.checked ? (d.fotos || []).map(function (f) { return String(f.id); }) : []);
+  }
+
+  function apagarFotoRdo_(botao, diarioId, fotoId) {
+    var d = RDO_DIARIOS_CACHE.filter(function (x) { return x.id === diarioId; })[0];
+    if (!d || !confirm('Apagar esta foto do RDO nº ' + d.numero + '? Ela vai para a lixeira do Drive.')) return;
+    botao.disabled = true; botao.textContent = '…';
+    google.script.run
+      .withSuccessHandler(function (res) {
+        d.fotos = (res && res.fotos) || (d.fotos || []).filter(function (f) { return String(f.id) !== String(fotoId); });
+        redesenharFotosRdo_(d);
+      })
+      .withFailureHandler(function (erro) { botao.disabled = false; botao.textContent = '✕'; mostrarErroGeral(erro); })
+      .removerFotoDiarioObra(ESTADO.token, PROJETO_ATUAL.id, diarioId, fotoId);
+  }
+
+  function desenharFotosPendentesRdo_() {
+    var preview = document.getElementById('rdo-fotos-preview');
+    if (!preview) return;
+    preview.innerHTML = RDO_FOTOS_PENDENTES.map(function (f, i) {
+      return '<span class="selo">📷 ' + escaparHtml(f.nome) + ' <a href="#" title="Tirar esta foto" onclick="RDO_FOTOS_PENDENTES.splice(' + i + ',1); desenharFotosPendentesRdo_(); return false;" style="color:inherit; text-decoration:none; margin-left:4px;">✕</a></span>';
+    }).join('');
+  }
+
+  function prepararFotosRdo_(input) {
+    var preview = document.getElementById('rdo-fotos-preview');
+    preview.innerHTML = 'Lendo fotos...';
+    var arquivos = Array.prototype.slice.call(input.files || []);
+    RDO_FOTOS_PENDENTES = [];
+
+    if (arquivos.length === 0) { preview.innerHTML = ''; return; }
+
+    var pendentes = arquivos.length;
+    arquivos.forEach(function (arquivo) {
+      var leitor = new FileReader();
+      leitor.onload = function () {
+        var base64 = leitor.result.split(',')[1];
+        RDO_FOTOS_PENDENTES.push({ nome: arquivo.name, mimeType: arquivo.type, data: base64 });
+        pendentes--;
+        if (pendentes === 0) {
+          desenharFotosPendentesRdo_();
+        }
+      };
+      leitor.readAsDataURL(arquivo);
+    });
+  }
+
+  function salvarDiarioObra_() {
+    var erroBox = document.getElementById('rdo-erro');
+    erroBox.style.display = 'none';
+
+    var etapas = [];
+    RDO_ETAPAS_DISPONIVEIS.forEach(function (et) {
+      var chk = document.getElementById('rdo-et-chk-' + et.projetoEtapaId);
+      if (chk && chk.checked) {
+        var entrada = {
+          projetoEtapaId: et.projetoEtapaId,
+          descricao: document.getElementById('rdo-et-desc-' + et.projetoEtapaId).value.trim(),
+          percentualAcumulado: Number(document.getElementById('rdo-et-pct-' + et.projetoEtapaId).value) || 0
+        };
+        var radioQtd = document.getElementById('rdo-et-modo-quantidade-' + et.projetoEtapaId);
+        if (radioQtd && radioQtd.checked) {
+          var itens = [];
+          Array.prototype.forEach.call(document.querySelectorAll('.rdo-et-item-qtd[data-projeto-etapa-id="' + et.projetoEtapaId + '"]'), function (input) {
+            var qtd = Number(input.value) || 0;
+            if (qtd > 0) itens.push({ orcamentoItemId: input.getAttribute('data-item-id'), quantidade: qtd });
+          });
+          entrada.itens = itens;
+        }
+        etapas.push(entrada);
+      }
+    });
+
+    var maoDeObra = [];
+    Array.prototype.forEach.call(document.querySelectorAll('.rdo-mdo-linha'), function (linha) {
+      var funcionarioId = linha.querySelector('.rdo-mdo-funcionario').value;
+      var entrada1 = linha.querySelector('.rdo-mdo-entrada1').value;
+      var saida1 = linha.querySelector('.rdo-mdo-saida1').value;
+      var entrada2 = linha.querySelector('.rdo-mdo-entrada2').value;
+      var saida2 = linha.querySelector('.rdo-mdo-saida2').value;
+      if (funcionarioId && entrada1 && saida1) {
+        maoDeObra.push({ funcionarioId: funcionarioId, entrada1: entrada1, saida1: saida1, entrada2: entrada2, saida2: saida2 });
+      }
+    });
+
+    var dados = {
+      data: document.getElementById('rdo-data').value,
+      clima: document.getElementById('rdo-clima').value,
+      ehFeriado: document.getElementById('rdo-ehferiado').checked,
+      efetivo: document.getElementById('rdo-efetivo').value.trim(),
+      atividades: document.getElementById('rdo-atividades').value.trim(),
+      ocorrencias: document.getElementById('rdo-ocorrencias').value.trim(),
+      fotos: RDO_FOTOS_PENDENTES,
+      etapas: etapas,
+      maoDeObra: maoDeObra
+    };
+    var editandoId = RDO_EDITANDO_ID;
+
+    var datasExtras = [];
+    if (!editandoId) {
+      Array.prototype.forEach.call(document.querySelectorAll('.rdo-data-extra'), function (input) {
+        if (input.value && input.value !== dados.data && datasExtras.indexOf(input.value) === -1) datasExtras.push(input.value);
+      });
+    }
+    if (datasExtras.length > 0) {
+      salvarRdoEmVariasDatas_([dados.data].concat(datasExtras), dados, erroBox);
+      return;
+    }
+
+    var chamada = google.script.run
+      .withSuccessHandler(function () {
+        mostrarAviso(editandoId ? 'RDO atualizado.' : 'RDO registrado.', 'sucesso');
+        RDO_EDITANDO_ID = null;
+        recarregarProjetoAtual_(); carregarDiarioObra_();
+      })
+      .withFailureHandler(function (erro) {
+        erroBox.textContent = erro.message || 'Erro ao salvar RDO.';
+        erroBox.style.display = 'block';
+        erroBox.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      });
+
+    if (editandoId) chamada.editarDiarioObra(ESTADO.token, PROJETO_ATUAL.id, editandoId, dados);
+    else chamada.criarDiarioObra(ESTADO.token, PROJETO_ATUAL.id, dados);
+  }
+
+  // Cria um RDO por data, um de cada vez (nunca em paralelo — se a etapa estiver em modo
+  // quantidade, o percentual de cada RDO depende do acumulado já gravado pelos anteriores, e
+  // chamadas em paralelo poderiam ler o acumulado desatualizado umas das outras).
+  function salvarRdoEmVariasDatas_(datas, dadosBase, erroBox) {
+    var falhas = [];
+    var sucessos = 0;
+    var idx = 0;
+
+    function proximo() {
+      if (idx >= datas.length) { finalizar(); return; }
+      var data = datas[idx];
+      var primeira = idx === 0;
+      idx++;
+      var dadosData = {
+        data: data, clima: dadosBase.clima, ehFeriado: dadosBase.ehFeriado, efetivo: dadosBase.efetivo,
+        atividades: dadosBase.atividades, ocorrencias: dadosBase.ocorrencias,
+        fotos: primeira ? dadosBase.fotos : [],
+        etapas: dadosBase.etapas, maoDeObra: dadosBase.maoDeObra
+      };
+      google.script.run
+        .withSuccessHandler(function () { sucessos++; proximo(); })
+        .withFailureHandler(function (erro) { falhas.push(data + ': ' + (erro.message || 'erro')); proximo(); })
+        .criarDiarioObra(ESTADO.token, PROJETO_ATUAL.id, dadosData);
+    }
+
+    function finalizar() {
+      if (falhas.length > 0) {
+        erroBox.textContent = sucessos + ' de ' + datas.length + ' RDO(s) registrados. Falha(s): ' + falhas.join('; ');
+        erroBox.style.display = 'block';
+        erroBox.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      } else {
+        mostrarAviso(datas.length + ' RDOs registrados.', 'sucesso');
+      }
+      RDO_EDITANDO_ID = null;
+      recarregarProjetoAtual_(); carregarDiarioObra_();
+    }
+
+    proximo();
+  }
+
+  // ---------- Aba: Medições (nascem dos apontamentos do RDO) ----------
+
+  function carregarMedicoes_() {
+    document.getElementById('proj-subconteudo').innerHTML = 'Carregando medições...';
+    google.script.run
+      .withSuccessHandler(desenharMedicoes_)
+      .withFailureHandler(mostrarErroGeral)
+      .listarMedicoes(ESTADO.token, PROJETO_ATUAL.id);
+  }
+
+  function desenharMedicoes_(medicoes) {
+    var podeCriar = ESTADO.usuario.permissoes.projetos.criar;
+
+    var html = '<div class="barra-acoes" style="justify-content:flex-end;">';
+    if (podeCriar) {
+      html += '<button class="botao-primario" style="width:auto;" onclick="abrirNovaMedicao_()">+ Nova Medição</button>';
+    }
+    html += '</div>';
+
+    html += '<div class="cartao"><div style="overflow-x:auto;"><table><thead><tr>' +
+      '<th>Nº</th><th>Período</th><th>Status</th><th>Valor Medido</th><th>Ações</th>' +
+      '</tr></thead><tbody>';
+    if (medicoes.length === 0) {
+      html += '<tr><td colspan="5" style="text-align:center; color:var(--texto-suave);">Nenhuma medição registrada ainda.</td></tr>';
+    }
+    medicoes.forEach(function (m) {
+      var ajuste = '';
+      if (m.desconto) ajuste += '<br><span style="color:var(--erro); font-size:11px;">Desconto: -' + formatarMoeda(m.desconto) + '</span>';
+      if (m.acrescimo) ajuste += '<br><span style="color:var(--sucesso); font-size:11px;">Acréscimo: +' + formatarMoeda(m.acrescimo) + '</span>';
+      html += '<tr>' +
+        '<td>' + m.numero + '</td>' +
+        '<td>' + escaparHtml(m.periodoInicio) + ' a ' + escaparHtml(m.periodoFim) + '</td>' +
+        '<td><span class="selo">' + escaparHtml(m.status) + '</span></td>' +
+        '<td>' + formatarMoeda(m.valorFinal) + ajuste + '</td>' +
+        '<td><button class="botao-secundario" onclick="abrirDetalheMedicao_(\'' + m.id + '\')">Ver</button></td>' +
+        '</tr>';
+    });
+    html += '</tbody></table></div></div><div id="medicao-detalhe"></div>';
+
+    document.getElementById('proj-subconteudo').innerHTML = html;
+  }
+
+  function abrirNovaMedicao_() {
+    MEDICAO_EDITANDO_ID = null;
+    document.getElementById('medicao-detalhe').innerHTML = 'Carregando apontamentos do diário de obra...';
+    google.script.run
+      .withSuccessHandler(function (formulario) { desenharFormularioMedicao_(formulario.apontamentos, null, []); })
+      .withFailureHandler(mostrarErroGeral)
+      .obterFormularioMedicao(ESTADO.token, PROJETO_ATUAL.id);
+  }
+
+  function abrirEdicaoMedicao_(medicaoId) {
+    document.getElementById('medicao-detalhe').innerHTML = 'Carregando apontamentos do diário de obra...';
+    google.script.run
+      .withSuccessHandler(function (formulario) {
+        MEDICAO_EDITANDO_ID = medicaoId;
+        desenharFormularioMedicao_(formulario.apontamentos, formulario.medicao, formulario.idsSelecionados);
+      })
+      .withFailureHandler(mostrarErroGeral)
+      .obterFormularioEdicaoMedicao(ESTADO.token, medicaoId);
+  }
+
+  function desenharFormularioMedicao_(apontamentos, medicaoEditando, idsSelecionados) {
+    var editando = !!medicaoEditando;
+    var idsSet = {};
+    (idsSelecionados || []).forEach(function (id) { idsSet[id] = true; });
+    var hoje = new Date().toISOString().slice(0, 10);
+    var html = '<div class="cartao"><h3 style="margin-top:0;">' + (editando ? 'Editar Medição nº ' + medicaoEditando.numero : 'Nova Medição') + '</h3>' +
+      '<label>Período — Início</label><input type="date" id="med-periodo-inicio" value="' + (editando ? medicaoEditando.periodoInicio : hoje) + '">' +
+      '<label>Período — Fim</label><input type="date" id="med-periodo-fim" value="' + (editando ? medicaoEditando.periodoFim : hoje) + '">' +
+      '<h4>Apontamentos do Diário de Obra ' + (editando ? 'disponíveis para esta medição' : 'ainda não medidos') + '</h4>';
+
+    if (apontamentos.length === 0) {
+      html += '<p style="color:var(--texto-suave);">Não há apontamentos pendentes de medição. Registre RDOs com etapas executadas primeiro.</p>' +
+        '<button class="botao-secundario" onclick="document.getElementById(\'medicao-detalhe\').innerHTML=\'\'">Fechar</button></div>';
+      document.getElementById('medicao-detalhe').innerHTML = html;
+      return;
+    }
+
+    html += '<p style="font-size:12px; color:var(--texto-suave);">Selecione quais RDOs você quer faturar nesta medição. Ao marcar um apontamento, os apontamentos anteriores pendentes da mesma etapa são incluídos automaticamente para manter a cadeia de % acumulado.</p>';
+    html += '<div style="overflow-x:auto;"><table><thead><tr>' +
+      '<th></th><th>Etapa</th><th>RDO</th><th>Descrição</th><th>% Ant.</th><th>% Atual</th><th>Valor a Faturar</th>' +
+      '</tr></thead><tbody>';
+
+    apontamentos.forEach(function (ap) {
+      var marcado = !!idsSet[ap.diarioEtapaId];
+      html += '<tr data-ap-id="' + ap.diarioEtapaId + '" data-etapa-id="' + ap.projetoEtapaId + '" data-valor="' + ap.valorContratado + '" ' +
+        'data-anterior="' + ap.percentualAnteriorMedido + '" data-atual="' + ap.percentualAcumulado + '">' +
+        '<td><input type="checkbox" id="med-chk-' + ap.diarioEtapaId + '" onchange="atualizarTotalMedicao_()" style="width:auto;"' + (marcado ? ' checked' : '') + '></td>' +
+        '<td>' + escaparHtml(ap.nomeEtapa) + '</td>' +
+        '<td>nº ' + ap.diarioNumero + ' (' + escaparHtml(ap.diarioData) + ')</td>' +
+        '<td>' + escaparHtml(ap.descricao) + '</td>' +
+        '<td>' + formatarPercentual_(ap.percentualAnteriorMedido) + '%</td>' +
+        '<td>' + formatarPercentual_(ap.percentualAcumulado) + '%</td>' +
+        '<td>' + formatarMoeda(ap.valorAFaturar) + '</td>' +
+        '</tr>';
+    });
+
+    html += '</tbody></table></div>' +
+      '<p style="text-align:right; margin-top:10px;"><strong>Total a Faturar: <span id="med-total">R$ 0,00</span></strong></p>' +
+      '<div id="med-erro" class="mensagem-erro"></div>' +
+      '<div style="display:flex; gap:8px; justify-content:flex-end;">' +
+      '<button class="botao-secundario" onclick="document.getElementById(\'medicao-detalhe\').innerHTML=\'\'">Cancelar</button>' +
+      '<button class="botao-primario" style="width:auto;" onclick="salvarMedicao_()">' + (editando ? 'Salvar Alterações' : 'Salvar Medição') + '</button>' +
+      '</div></div>';
+
+    document.getElementById('medicao-detalhe').innerHTML = html;
+    atualizarTotalMedicao_();
+  }
+
+  function atualizarTotalMedicao_() {
+    var total = 0;
+    Array.prototype.forEach.call(document.querySelectorAll('#medicao-detalhe tr[data-ap-id]'), function (linha) {
+      var chk = document.getElementById('med-chk-' + linha.dataset.apId);
+      if (chk && chk.checked) {
+        total += Number(linha.dataset.valor) * Math.max(0, Number(linha.dataset.atual) - Number(linha.dataset.anterior)) / 100;
+      }
+    });
+    var totalEl = document.getElementById('med-total');
+    if (totalEl) totalEl.textContent = formatarMoeda(total);
+  }
+
+  function salvarMedicao_() {
+    var erroBox = document.getElementById('med-erro');
+    erroBox.style.display = 'none';
+
+    var diarioEtapaIds = [];
+    Array.prototype.forEach.call(document.querySelectorAll('#medicao-detalhe tr[data-ap-id]'), function (linha) {
+      var chk = document.getElementById('med-chk-' + linha.dataset.apId);
+      if (chk && chk.checked) diarioEtapaIds.push(linha.dataset.apId);
+    });
+
+    if (diarioEtapaIds.length === 0) {
+      erroBox.textContent = 'Selecione ao menos um apontamento para medir.';
+      erroBox.style.display = 'block';
+      return;
+    }
+
+    var dados = {
+      periodoInicio: document.getElementById('med-periodo-inicio').value,
+      periodoFim: document.getElementById('med-periodo-fim').value,
+      diarioEtapaIds: diarioEtapaIds
+    };
+
+    var editandoId = MEDICAO_EDITANDO_ID;
+    var chamada = google.script.run
+      .withSuccessHandler(function () {
+        mostrarAviso(editandoId ? 'Medição atualizada.' : 'Medição registrada.', 'sucesso');
+        MEDICAO_EDITANDO_ID = null;
+        document.getElementById('medicao-detalhe').innerHTML = '';
+        carregarMedicoes_();
+      })
+      .withFailureHandler(function (erro) {
+        erroBox.textContent = erro.message || 'Erro ao salvar medição.';
+        erroBox.style.display = 'block';
+        erroBox.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      });
+
+    if (editandoId) chamada.editarMedicao(ESTADO.token, editandoId, dados);
+    else chamada.criarMedicao(ESTADO.token, PROJETO_ATUAL.id, dados);
+  }
+
+  function abrirDetalheMedicao_(medicaoId) {
+    document.getElementById('medicao-detalhe').innerHTML = 'Carregando...';
+    google.script.run
+      .withSuccessHandler(desenharDetalheMedicao_)
+      .withFailureHandler(mostrarErroGeral)
+      .obterMedicao(ESTADO.token, medicaoId);
+  }
+
+  function desenharDetalheMedicao_(medicao) {
+    var podeEditar = ESTADO.usuario.permissoes.projetos.editar;
+    var html = '<div class="cartao"><h3 style="margin-top:0;">Medição nº ' + medicao.numero + '</h3>' +
+      '<p>Período: ' + escaparHtml(medicao.periodoInicio) + ' a ' + escaparHtml(medicao.periodoFim) + '</p>';
+
+    if (podeEditar) {
+      html += '<label>Status</label><select onchange="mudarStatusMedicao_(\'' + medicao.id + '\', this.value)">' +
+        ['Rascunho', 'Enviada', 'Aprovada', 'Paga'].map(function (s) {
+          return '<option value="' + s + '"' + (medicao.status === s ? ' selected' : '') + '>' + s + '</option>';
+        }).join('') + '</select>';
+      if (medicao.status === 'Rascunho') {
+        html += ' <button class="botao-secundario" onclick="abrirEdicaoMedicao_(\'' + medicao.id + '\')">Editar apontamentos</button>';
+      }
+    } else {
+      html += '<p><span class="selo">' + escaparHtml(medicao.status) + '</span></p>';
+    }
+
+    html += '<div style="overflow-x:auto; margin-top:10px;"><table><thead><tr>' +
+      '<th>Item</th><th>Execução</th><th>Valor Contratado</th><th>Valor Medido</th>' +
+      '</tr></thead><tbody>';
+    medicao.itens.forEach(function (item) {
+      var execucao;
+      if (item.apontarPorHoras) {
+        execucao = item.itensQuantidade.length > 0
+          ? item.itensQuantidade.map(function (iq) { return escaparHtml(iq.descricao) + ': ' + formatarQuantidadeMedicao_(iq.quantidade, iq.unidade); }).join('<br>')
+          : '—';
+      } else {
+        execucao = formatarPercentual_(item.percentualAnterior) + '% → ' + formatarPercentual_(item.percentualAtual) + '%';
+      }
+      html += '<tr><td>' + escaparHtml(item.descricao) + '</td><td>' + execucao + '</td>' +
+        '<td>' + formatarMoeda(item.valorContratado) + '</td>' +
+        '<td>' + formatarMoeda(item.valorMedido) + '</td></tr>';
+    });
+    html += '</tbody></table></div>';
+
+    html += '<div style="max-width:320px; margin-left:auto; margin-top:12px;">' +
+      '<div style="display:flex; justify-content:space-between; padding:2px 0;"><span>Subtotal</span><span>' + formatarMoeda(medicao.valorTotal) + '</span></div>';
+    if (podeEditar) {
+      html += '<div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:2px 0;">' +
+        '<label style="margin:0; font-weight:400;">Desconto (R$)</label>' +
+        '<input type="number" min="0" step="0.01" id="medicao-desconto" value="' + (medicao.desconto || 0) + '" style="width:120px; margin:0;"></div>' +
+        '<div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:2px 0;">' +
+        '<label style="margin:0; font-weight:400;">Acréscimo (R$)</label>' +
+        '<input type="number" min="0" step="0.01" id="medicao-acrescimo" value="' + (medicao.acrescimo || 0) + '" style="width:120px; margin:0;"></div>' +
+        '<div style="margin:6px 0 2px;"><label style="font-size:12px; color:var(--texto-suave, #666);">Descritivo do desconto</label>' +
+        '<input type="text" id="medicao-desconto-desc" maxlength="500" placeholder="Ex.: material fornecido pelo cliente" value="' + escaparHtml(medicao.descricaoDesconto || '') + '" style="width:100%; box-sizing:border-box;"></div>' +
+        '<div style="margin:6px 0 2px;"><label style="font-size:12px; color:var(--texto-suave, #666);">Descritivo do acréscimo</label>' +
+        '<input type="text" id="medicao-acrescimo-desc" maxlength="500" placeholder="Ex.: serviço extra solicitado" value="' + escaparHtml(medicao.descricaoAcrescimo || '') + '" style="width:100%; box-sizing:border-box;"></div>' +
+        '<div style="text-align:right; margin:4px 0 8px;"><button class="botao-secundario" onclick="salvarAjustesMedicao_(\'' + medicao.id + '\')">Salvar ajustes</button></div>';
+    } else {
+      if (medicao.desconto) html += '<div style="display:flex; justify-content:space-between; padding:2px 0;"><span>Desconto' + (medicao.descricaoDesconto ? ' – ' + escaparHtml(medicao.descricaoDesconto) : '') + '</span><span>-' + formatarMoeda(medicao.desconto) + '</span></div>';
+      if (medicao.acrescimo) html += '<div style="display:flex; justify-content:space-between; padding:2px 0;"><span>Acréscimo' + (medicao.descricaoAcrescimo ? ' – ' + escaparHtml(medicao.descricaoAcrescimo) : '') + '</span><span>+' + formatarMoeda(medicao.acrescimo) + '</span></div>';
+    }
+    html += '<div style="display:flex; justify-content:space-between; padding:6px 0; border-top:1px solid var(--borda, #e4e7ec); margin-top:4px;">' +
+      '<strong>Total a faturar</strong><strong>' + formatarMoeda(medicao.valorFinal) + '</strong></div>' +
+      '</div>';
+
+    if (medicao.quantidades && medicao.quantidades.length > 0) {
+      html += '<h3 style="margin:16px 0 4px;">Quantidades</h3>' +
+        '<div style="overflow-x:auto;"><table><thead><tr>' +
+        '<th>Item</th><th>Unidade</th><th>Contratado</th><th>Executado (período)</th><th>Executado (acumulado)</th><th>% executado</th>' +
+        '</tr></thead><tbody>';
+      medicao.quantidades.forEach(function (q) {
+        var acimaDoContratado = q.percentualExecutado > 100;
+        html += '<tr><td>' + escaparHtml(q.descricao) + '</td><td>' + escaparHtml(q.unidade || '') + '</td>' +
+          '<td>' + formatarQuantidadeMedicao_(q.quantidadeVendida, q.unidade) + '</td>' +
+          '<td>' + formatarQuantidadeMedicao_(q.quantidadePeriodo, q.unidade) + '</td>' +
+          '<td>' + formatarQuantidadeMedicao_(q.quantidadeAcumulada, q.unidade) + '</td>' +
+          '<td' + (acimaDoContratado ? ' style="color:var(--sucesso, #2e9e5b); font-weight:bold;"' : '') + '>' + q.percentualExecutado + '%</td>' +
+          '</tr>';
+      });
+      html += '</tbody></table></div>';
+    }
+
+    html += '<label style="display:flex; align-items:center; gap:6px; font-weight:normal; margin-top:6px;">' +
+      '<input type="checkbox" id="medicao-incluir-diarios" style="width:auto;"> Incluir diários de obra vinculados no PDF' +
+      '</label>' +
+      '<label style="display:flex; align-items:center; gap:6px; font-weight:normal; margin-top:6px;">' +
+      '<input type="checkbox" id="medicao-incluir-detalhamento-diario" style="width:auto;"> Incluir detalhamento diário (RDO e valor) no PDF' +
+      '</label>' +
+      '<div style="display:flex; gap:8px; justify-content:flex-end; margin-top:8px; flex-wrap:wrap;">' +
+      (ESTADO.usuario.permissoes.projetos.excluir
+        ? '<button class="botao-perigo" onclick="excluirMedicaoClick_(\'' + medicao.id + '\', ' + medicao.numero + ')">Excluir</button>'
+        : '') +
+      '<button class="botao-secundario" onclick="document.getElementById(\'medicao-detalhe\').innerHTML=\'\'">Fechar</button>' +
+      '<button class="botao-secundario" onclick="exportarMedicaoPdf_(this, \'' + medicao.id + '\')">Exportar PDF</button>' +
+      '</div></div>';
+
+    document.getElementById('medicao-detalhe').innerHTML = html;
+  }
+
+  function excluirMedicaoClick_(medicaoId, numero) {
+    if (!confirm('Excluir a Medição nº ' + numero + '? Os RDOs envolvidos voltam a ficar editáveis e a marcação de "já medido" some.')) return;
+    google.script.run
+      .withSuccessHandler(function () {
+        mostrarAviso('Medição excluída.', 'sucesso');
+        document.getElementById('medicao-detalhe').innerHTML = '';
+        carregarMedicoes_();
+      })
+      .withFailureHandler(mostrarErroGeral)
+      .excluirMedicao(ESTADO.token, medicaoId);
+  }
+
+  function exportarMedicaoPdf_(botao, medicaoId) {
+    var incluirDiarios = document.getElementById('medicao-incluir-diarios').checked;
+    var incluirDetalhamentoDiario = document.getElementById('medicao-incluir-detalhamento-diario').checked;
+    var janela = window.open('', '_blank');
+    botao.disabled = true;
+    var textoOriginal = botao.textContent;
+    botao.textContent = 'Gerando...';
+    google.script.run
+      .withSuccessHandler(function (res) {
+        botao.disabled = false; botao.textContent = textoOriginal;
+        if (janela) janela.location = res.url; else window.open(res.url, '_blank');
+      })
+      .withFailureHandler(function (erro) {
+        botao.disabled = false; botao.textContent = textoOriginal;
+        if (janela) janela.close();
+        mostrarErroGeral(erro);
+      })
+      .exportarMedicaoPdf(ESTADO.token, medicaoId, incluirDiarios, incluirDetalhamentoDiario);
+  }
+
+  function salvarAjustesMedicao_(medicaoId) {
+    var desconto = document.getElementById('medicao-desconto').value;
+    var acrescimo = document.getElementById('medicao-acrescimo').value;
+    var descritivos = { descricaoDesconto: document.getElementById('medicao-desconto-desc').value, descricaoAcrescimo: document.getElementById('medicao-acrescimo-desc').value };
+    google.script.run
+      .withSuccessHandler(function () {
+        mostrarAviso('Ajustes salvos.', 'sucesso');
+        abrirDetalheMedicao_(medicaoId);
+      })
+      .withFailureHandler(mostrarErroGeral)
+      .salvarAjustesMedicao(ESTADO.token, medicaoId, desconto, acrescimo, descritivos);
+  }
+
+  function mudarStatusMedicao_(medicaoId, status) {
+    google.script.run
+      .withSuccessHandler(function () { mostrarAviso('Status da medição atualizado.', 'sucesso'); carregarMedicoes_(); })
+      .withFailureHandler(mostrarErroGeral)
+      .atualizarStatusMedicao(ESTADO.token, medicaoId, status);
+  }
+
+
+// ===== Resumo de horas do RDO (só aqui no computador; não vai para a medição) =====
+// Recalcula sozinho quando muda horário, funcionário, data ou feriado, ou quando as linhas
+// são carregadas (RDO vindo do ponto / do app) — ajuda a preencher as quantidades executadas.
+(function () {
+  var timer = null, seq = 0;
+  function hhmm(h) {
+    var min = Math.round((Number(h) || 0) * 60);
+    return Math.floor(min / 60) + 'h' + ('0' + (min % 60)).slice(-2);
+  }
+  function dec(h) { return (Math.round((Number(h) || 0) * 100) / 100).toFixed(2).replace('.', ','); } // 8h30 -> 8,50
+  function agendar() { clearTimeout(timer); timer = setTimeout(atualizarResumoHorasRdo_, 400); }
+  window.atualizarResumoHorasRdo_ = function () {
+    var box = document.getElementById('rdo-resumo-horas');
+    if (!box) return;
+    var mo = [];
+    Array.prototype.forEach.call(document.querySelectorAll('.rdo-mdo-linha'), function (linha) {
+      var q = function (c) { var el = linha.querySelector(c); return el ? el.value : ''; };
+      var sel = linha.querySelector('.rdo-mdo-funcionario');
+      var nome = sel && sel.selectedIndex >= 0 && sel.options[sel.selectedIndex] ? sel.options[sel.selectedIndex].text : '';
+      if (q('.rdo-mdo-entrada1') && q('.rdo-mdo-saida1')) mo.push({ funcionarioId: q('.rdo-mdo-funcionario'), nome: nome,
+        entrada1: q('.rdo-mdo-entrada1'), saida1: q('.rdo-mdo-saida1'), entrada2: q('.rdo-mdo-entrada2'), saida2: q('.rdo-mdo-saida2') });
+    });
+    var dataEl = document.getElementById('rdo-data'), ferEl = document.getElementById('rdo-ehferiado');
+    if (!mo.length || !dataEl || !dataEl.value) { box.innerHTML = ''; return; }
+    var meu = ++seq;
+    box.innerHTML = '<p style="font-size:12px; color:#667085; margin:6px 0;">Calculando horas...</p>';
+    google.script.run
+      .withSuccessHandler(function (r) {
+        if (meu !== seq) return;
+        var t = r.total || {};
+        var cel = 'padding:4px 8px; text-align:right; white-space:nowrap;';
+        var linhaHtml = function (nome, x, negrito) {
+          return '<tr style="' + (negrito ? 'font-weight:600; border-top:1px solid #d0d5dd;' : '') + '"><td style="padding:4px 8px;">' + escaparHtml(nome || '') + '</td>' +
+            '<td style="' + cel + '">' + hhmm(x.horasNormais) + '</td><td style="' + cel + '">' + hhmm(x.horasExtra50) + '</td>' +
+            '<td style="' + cel + '">' + hhmm(x.horasExtra100) + '</td><td style="' + cel + '">' + hhmm(x.horasNoturnas) + '</td>' +
+            '<td style="' + cel + '">' + hhmm(x.horas) + '</td><td style="' + cel + ' font-weight:600; color:#b54708;">' + dec(x.horas) + '</td></tr>';
+        };
+        box.innerHTML = '<div style="margin:8px 0 14px; padding:10px 12px; border:1px solid #d0d5dd; border-radius:8px; background:#f8f9fb;">' +
+          '<div style="display:flex; flex-wrap:wrap; gap:16px; font-size:14px; margin-bottom:6px;">' +
+          '<b>Resumo de horas do dia</b>' +
+          '<span>Normais: <b>' + hhmm(t.horasNormais) + '</b></span>' +
+          '<span>Extra 50%: <b>' + hhmm(t.horasExtra50) + '</b></span>' +
+          '<span>Extra 100%: <b>' + hhmm(t.horasExtra100) + '</b></span>' +
+          '<span>Total: <b>' + hhmm(t.horas) + '</b></span>' +
+          '<span style="color:#b54708;">A apontar: <b>' + dec(t.horas) + ' h</b></span></div>' +
+          '<table style="width:100%; border-collapse:collapse; font-size:12px;"><thead><tr style="color:#667085;"><th style="text-align:left; padding:4px 8px;">Funcionário</th>' +
+          '<th style="' + cel + '">Normais</th><th style="' + cel + '">Extra 50%</th><th style="' + cel + '">Extra 100%</th><th style="' + cel + '">Noturnas*</th><th style="' + cel + '">Total</th><th style="' + cel + '" title="Total em hora decimal (hh:mm convertido) para lançar nas quantidades em h">A apontar (h)</th></tr></thead><tbody>' +
+          (r.linhas || []).map(function (x) { return linhaHtml(x.nome, x, false); }).join('') +
+          linhaHtml('Total da equipe', t, true) + '</tbody></table>' +
+          '<p style="font-size:11px; color:#667085; margin:6px 0 0;">Só para conferência ao preencher as quantidades executadas — não vai para a medição. *Noturnas já estão dentro das normais/extras (é só o adicional). "A apontar (h)" é o total de cada um convertido para hora decimal (ex.: 8h30 = 8,50 h); a última linha soma a equipe.</p></div>';
+      })
+      .withFailureHandler(function (e) {
+        if (meu !== seq) return;
+        box.innerHTML = '<p style="font-size:12px; color:#b42318; margin:6px 0;">Não consegui calcular o resumo de horas: ' + escaparHtml((e && e.message) || String(e)) + '</p>';
+      })
+      .resumirHorasRdo(ESTADO.token, dataEl.value, !!(ferEl && ferEl.checked), mo);
+  };
+  // Horários preenchidos por código (botão de copiar horários para todos, carregar RDO do ponto)
+  // não disparam evento: confere o formulário a cada segundo e recalcula se algo mudou.
+  var assinaturaAnterior = '';
+  setInterval(function () {
+    if (!document.getElementById('rdo-resumo-horas')) { assinaturaAnterior = ''; return; }
+    var partes = [];
+    var d = document.getElementById('rdo-data'), f = document.getElementById('rdo-ehferiado');
+    partes.push(d ? d.value : '', f && f.checked ? '1' : '0');
+    Array.prototype.forEach.call(document.querySelectorAll('.rdo-mdo-linha select, .rdo-mdo-linha input'), function (el) { partes.push(el.value); });
+    var assinatura = partes.join('|');
+    if (assinatura !== assinaturaAnterior) { assinaturaAnterior = assinatura; agendar(); }
+  }, 1000);
+  function relevante(el) {
+    return el && el.closest && (el.closest('.rdo-mdo-linha') || el.id === 'rdo-data' || el.id === 'rdo-ehferiado');
+  }
+  document.addEventListener('change', function (e) { if (relevante(e.target)) agendar(); });
+  document.addEventListener('input', function (e) { if (relevante(e.target) && e.target.type === 'time') agendar(); });
+  new MutationObserver(function (lista) {
+    for (var i = 0; i < lista.length; i++) {
+      var mu = lista[i], nos = Array.prototype.slice.call(mu.addedNodes).concat(Array.prototype.slice.call(mu.removedNodes));
+      if ((mu.target && mu.target.id === 'rdo-mdo-linhas') || nos.some(function (n) { return n.nodeType === 1 && (n.id === 'rdo-resumo-horas' || (n.querySelector && n.querySelector('#rdo-resumo-horas'))); })) { agendar(); return; }
+    }
+  }).observe(document.body, { childList: true, subtree: true });
+})();
+</script>

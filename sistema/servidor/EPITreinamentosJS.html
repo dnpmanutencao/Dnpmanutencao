@@ -1,0 +1,804 @@
+<script>
+  var EPI_ABA_ATIVA = 'catalogo';
+  var EPI_VISAO_TURMAS = 'lista';
+  var EPI_CATALOGO_CACHE = [];
+  var EPI_TURMAS_CACHE = [];
+  var EPI_FUNCIONARIOS_CACHE = [];
+  var EPI_ITENS_CACHE = [];
+  var EPI_INSTRUTORES_CACHE = [];
+  var EPI_ASSINATURA_NOVA = null;
+  var EPI_ASSINATURA_REMOVER = false;
+  var EPI_ASSIN_FUNC_IDS = [];
+  var EPI_ASSIN_FUNC_FILTRO = '';
+  var EPI_TURMA_ATUAL = null;
+  var EPI_FUNCIONARIO_FICHA_ATUAL = '';
+  var EPI_CARGOS_OS_CACHE = null;
+  var EPI_OS_GERANDO = false;
+
+  function renderizarModuloEpi(conteudo) {
+    conteudo.innerHTML =
+      '<h2>EPI / Treinamentos</h2>' +
+      '<div class="sub-tabs" id="epi-subtabs">' +
+      '<button class="sub-tab ativo" data-tab="catalogo" onclick="mudarAbaEpi_(\'catalogo\')">Catálogo</button>' +
+      '<button class="sub-tab" data-tab="turmas" onclick="mudarAbaEpi_(\'turmas\')">Turmas</button>' +
+      '<button class="sub-tab" data-tab="equipamentos" onclick="mudarAbaEpi_(\'equipamentos\')">Equipamentos</button>' +
+      '<button class="sub-tab" data-tab="fichas" onclick="mudarAbaEpi_(\'fichas\')">Fichas de EPI</button>' +
+      '<button class="sub-tab" data-tab="instrutores" onclick="mudarAbaEpi_(\'instrutores\')">Instrutores / Assinaturas</button>' +
+      '</div><div id="epi-subconteudo">Carregando...</div>';
+    mudarAbaEpi_('catalogo');
+  }
+
+  function mudarAbaEpi_(aba) {
+    EPI_ABA_ATIVA = aba;
+    Array.prototype.forEach.call(document.querySelectorAll('#epi-subtabs .sub-tab'), function (b) {
+      b.classList.toggle('ativo', b.dataset.tab === aba);
+    });
+    var sub = document.getElementById('epi-subconteudo');
+    sub.innerHTML = 'Carregando...';
+    if (aba === 'catalogo') carregarCatalogoEpi_();
+    else if (aba === 'turmas') { EPI_VISAO_TURMAS = 'lista'; carregarTurmasEpi_(); }
+    else if (aba === 'equipamentos') carregarItensEpi_();
+    else if (aba === 'fichas') carregarFichasEpi_();
+    else if (aba === 'instrutores') carregarInstrutoresEpi_(desenharInstrutoresEpi_);
+  }
+
+  /* ===================== CATÁLOGO ===================== */
+
+  function carregarCatalogoEpi_() {
+    google.script.run
+      .withSuccessHandler(function (lista) { EPI_CATALOGO_CACHE = lista; desenharCatalogoEpi_(); })
+      .withFailureHandler(mostrarErroGeral)
+      .listarCatalogoTreinamentos(ESTADO.token);
+  }
+
+  function desenharCatalogoEpi_() {
+    var sub = document.getElementById('epi-subconteudo');
+    var linhas = EPI_CATALOGO_CACHE.map(function (c) {
+      return '<tr>' +
+        '<td>' + escaparHtml(c.nome) + '</td>' +
+        '<td>' + escaparHtml(c.norma || '—') + '</td>' +
+        '<td>' + escaparHtml(c.modalidade) + '</td>' +
+        '<td>' + c.cargaHoraria + 'h</td>' +
+        '<td><span class="selo ' + (c.ativo ? 'selo-ativo' : 'selo-inativo') + '">' + (c.ativo ? 'Ativo' : 'Inativo') + '</span></td>' +
+        '<td>' +
+        '<button class="botao-secundario" onclick="abrirFormCatalogoEpi_(\'' + c.id + '\')">Editar</button> ' +
+        '<button class="' + (c.ativo ? 'botao-perigo' : 'botao-secundario') + '" onclick="alternarCatalogoEpi_(\'' + c.id + '\', ' + (!c.ativo) + ')">' + (c.ativo ? 'Desativar' : 'Ativar') + '</button>' +
+        '</td></tr>';
+    }).join('');
+
+    sub.innerHTML =
+      '<div class="barra-acoes"><button class="botao-primario" onclick="abrirFormCatalogoEpi_(null)">Novo Treinamento</button></div>' +
+      '<div class="cartao"><table><thead><tr><th>Nome</th><th>Norma</th><th>Modalidade</th><th>Carga</th><th>Status</th><th>Ações</th></tr></thead>' +
+      '<tbody>' + (linhas || '<tr><td colspan="6">Nenhum treinamento cadastrado.</td></tr>') + '</tbody></table></div>' +
+      '<div id="epi-form-catalogo"></div>';
+  }
+
+  function abrirFormCatalogoEpi_(id) {
+    var item = id ? EPI_CATALOGO_CACHE.filter(function (c) { return c.id === id; })[0] : null;
+    var box = document.getElementById('epi-form-catalogo');
+    box.innerHTML =
+      '<div class="cartao">' +
+      '<h3>' + (item ? 'Editar Treinamento' : 'Novo Treinamento') + '</h3>' +
+      '<div id="epi-catalogo-erro" class="mensagem-erro"></div>' +
+      '<label>Nome</label><input type="text" id="epi-cat-nome" value="' + (item ? escaparHtml(item.nome) : '') + '">' +
+      '<label>Norma / Referência</label><input type="text" id="epi-cat-norma" value="' + (item ? escaparHtml(item.norma || '') : '') + '">' +
+      '<label>Modalidade</label><select id="epi-cat-modalidade">' +
+      '<option value="Formação"' + (item && item.modalidade === 'Formação' ? ' selected' : '') + '>Formação</option>' +
+      '<option value="Reciclagem"' + (item && item.modalidade === 'Reciclagem' ? ' selected' : '') + '>Reciclagem</option>' +
+      '</select>' +
+      '<label>Carga Horária (horas)</label><input type="number" id="epi-cat-carga" value="' + (item ? item.cargaHoraria : '') + '">' +
+      '<label>Validade (meses)</label><input type="number" id="epi-cat-validade" value="' + (item ? item.validadeMeses : 24) + '">' +
+      '<label>Conteúdo Programático</label><textarea id="epi-cat-conteudo" rows="5">' + (item ? escaparHtml(item.conteudoProgramatico || '') : '') + '</textarea>' +
+      '<div class="barra-acoes">' +
+      '<button class="botao-primario" onclick="salvarCatalogoEpi_(' + (item ? '\'' + item.id + '\'' : 'null') + ')">Salvar</button> ' +
+      '<button class="botao-secundario" onclick="document.getElementById(\'epi-form-catalogo\').innerHTML=\'\'">Cancelar</button>' +
+      '</div></div>';
+  }
+
+  function salvarCatalogoEpi_(id) {
+    var dados = {
+      nome: document.getElementById('epi-cat-nome').value.trim(),
+      norma: document.getElementById('epi-cat-norma').value.trim(),
+      modalidade: document.getElementById('epi-cat-modalidade').value,
+      cargaHoraria: document.getElementById('epi-cat-carga').value,
+      validadeMeses: document.getElementById('epi-cat-validade').value,
+      conteudoProgramatico: document.getElementById('epi-cat-conteudo').value.trim()
+    };
+    var erroBox = document.getElementById('epi-catalogo-erro');
+    erroBox.style.display = 'none';
+
+    var chamada = google.script.run
+      .withSuccessHandler(function () { mudarAbaEpi_('catalogo'); })
+      .withFailureHandler(function (erro) {
+        erroBox.textContent = erro.message || 'Erro ao salvar treinamento.';
+        erroBox.style.display = 'block';
+      });
+    if (id) chamada.editarItemCatalogo(ESTADO.token, id, dados);
+    else chamada.criarItemCatalogo(ESTADO.token, dados);
+  }
+
+  function alternarCatalogoEpi_(id, ativo) {
+    google.script.run
+      .withSuccessHandler(function () { mudarAbaEpi_('catalogo'); })
+      .withFailureHandler(mostrarErroGeral)
+      .alternarStatusItemCatalogo(ESTADO.token, id, ativo);
+  }
+
+  /* ===================== TURMAS ===================== */
+
+  function carregarTurmasEpi_() {
+    google.script.run
+      .withSuccessHandler(function (lista) { EPI_TURMAS_CACHE = lista; desenharTurmasEpi_(); })
+      .withFailureHandler(mostrarErroGeral)
+      .listarTurmas(ESTADO.token);
+  }
+
+  function desenharTurmasEpi_() {
+    var sub = document.getElementById('epi-subconteudo');
+    var linhas = EPI_TURMAS_CACHE.map(function (t) {
+      return '<tr>' +
+        '<td>' + escaparHtml(t.nomeTreinamento) + ' <span class="selo">' + escaparHtml(t.modalidade) + '</span></td>' +
+        '<td>' + t.dataInicio + (t.dataFim && t.dataFim !== t.dataInicio ? ' a ' + t.dataFim : '') + '</td>' +
+        '<td>' + t.totalParticipantes + '</td>' +
+        '<td><span class="selo ' + (t.status === 'Concluída' ? 'selo-ativo' : 'selo-prospecto') + '">' + escaparHtml(t.status) + '</span></td>' +
+        '<td><button class="botao-secundario" onclick="abrirDetalheTurmaEpi_(\'' + t.id + '\')">Abrir</button></td>' +
+        '</tr>';
+    }).join('');
+
+    sub.innerHTML =
+      '<div class="barra-acoes"><button class="botao-primario" onclick="abrirFormTurmaEpi_()">Nova Turma</button></div>' +
+      '<div class="cartao"><table><thead><tr><th>Treinamento</th><th>Data</th><th>Participantes</th><th>Status</th><th>Ações</th></tr></thead>' +
+      '<tbody>' + (linhas || '<tr><td colspan="5">Nenhuma turma cadastrada.</td></tr>') + '</tbody></table></div>' +
+      '<div id="epi-form-turma"></div>';
+  }
+
+  function abrirFormTurmaEpi_() {
+    carregarInstrutoresEpi_(function () { carregarFuncionariosEpi_(function () {
+      var opcoesAssinantes = EPI_INSTRUTORES_CACHE.filter(function (x) { return x.ativo; }).map(function (x) {
+        return '<option value="' + escaparHtml(x.nome) + '"></option>';
+      }).join('');
+      var opcoesCatalogo = EPI_CATALOGO_CACHE.filter(function (c) { return c.ativo; }).map(function (c) {
+        return '<option value="' + c.id + '">' + escaparHtml(c.nome) + ' — ' + escaparHtml(c.modalidade) + '</option>';
+      }).join('');
+      var opcoesFuncionarios = EPI_FUNCIONARIOS_CACHE.map(function (f) {
+        return '<label class="chip"><input type="checkbox" class="epi-turma-func" value="' + f.id + '"> ' + escaparHtml(f.nome) + '</label>';
+      }).join('');
+
+      var box = document.getElementById('epi-form-turma');
+      box.innerHTML =
+        '<div class="cartao"><h3>Nova Turma</h3>' +
+        '<div id="epi-turma-erro" class="mensagem-erro"></div>' +
+        '<label>Treinamento</label><select id="epi-turma-catalogo">' + opcoesCatalogo + '</select>' +
+        '<label>Data de Início</label><input type="date" id="epi-turma-inicio">' +
+        '<label>Data de Fim</label><input type="date" id="epi-turma-fim">' +
+        '<datalist id="epi-lista-assinantes">' + opcoesAssinantes + '</datalist>' +
+        '<label>Instrutor (escolha um nome do cadastro em Instrutores / Assinaturas para a assinatura sair no certificado)</label><input type="text" id="epi-turma-instrutor" list="epi-lista-assinantes" oninput="preencherRegistroAssinanteEpi_(\'epi-turma-instrutor\', \'epi-turma-instrutor-registro\')">' +
+        '<label>Registro do Instrutor (conselho/órgão de classe)</label><input type="text" id="epi-turma-instrutor-registro" placeholder="Ex.: Téc. Seg. Trabalho — Registro MTE 00000">' +
+        '<label>Responsável Técnico (opcional — se vazio, usa o cadastrado em Configurações da Empresa)</label><input type="text" id="epi-turma-resp-tecnico" list="epi-lista-assinantes" oninput="preencherRegistroAssinanteEpi_(\'epi-turma-resp-tecnico\', \'epi-turma-resp-tecnico-registro\')">' +
+        '<label>Registro do Responsável Técnico</label><input type="text" id="epi-turma-resp-tecnico-registro" placeholder="Ex.: CREA 000000">' +
+        '<label>Local</label><input type="text" id="epi-turma-local">' +
+        '<label>Observações</label><textarea id="epi-turma-obs" rows="2"></textarea>' +
+        '<label>Participantes</label><div class="chips">' + (opcoesFuncionarios || 'Nenhum funcionário ativo encontrado.') + '</div>' +
+        '<div class="barra-acoes">' +
+        '<button class="botao-primario" onclick="salvarTurmaEpi_()">Criar Turma</button> ' +
+        '<button class="botao-secundario" onclick="document.getElementById(\'epi-form-turma\').innerHTML=\'\'">Cancelar</button>' +
+        '</div></div>';
+    }); });
+  }
+
+  function salvarTurmaEpi_() {
+    var ids = Array.prototype.map.call(document.querySelectorAll('.epi-turma-func:checked'), function (c) { return c.value; });
+    var dados = {
+      catalogoId: document.getElementById('epi-turma-catalogo').value,
+      dataInicio: document.getElementById('epi-turma-inicio').value,
+      dataFim: document.getElementById('epi-turma-fim').value,
+      instrutor: document.getElementById('epi-turma-instrutor').value.trim(),
+      instrutorRegistro: document.getElementById('epi-turma-instrutor-registro').value.trim(),
+      responsavelTecnico: document.getElementById('epi-turma-resp-tecnico').value.trim(),
+      responsavelTecnicoRegistro: document.getElementById('epi-turma-resp-tecnico-registro').value.trim(),
+      local: document.getElementById('epi-turma-local').value.trim(),
+      observacoes: document.getElementById('epi-turma-obs').value.trim(),
+      funcionarioIds: ids
+    };
+    var erroBox = document.getElementById('epi-turma-erro');
+    erroBox.style.display = 'none';
+
+    google.script.run
+      .withSuccessHandler(function () { mudarAbaEpi_('turmas'); })
+      .withFailureHandler(function (erro) {
+        erroBox.textContent = erro.message || 'Erro ao criar turma.';
+        erroBox.style.display = 'block';
+      })
+      .criarTurma(ESTADO.token, dados);
+  }
+
+  function abrirDetalheTurmaEpi_(turmaId) {
+    var sub = document.getElementById('epi-subconteudo');
+    sub.innerHTML = 'Carregando...';
+    google.script.run
+      .withSuccessHandler(function (turma) { EPI_TURMA_ATUAL = turma; desenharDetalheTurmaEpi_(); })
+      .withFailureHandler(mostrarErroGeral)
+      .obterTurma(ESTADO.token, turmaId);
+  }
+
+  function desenharDetalheTurmaEpi_() {
+    var t = EPI_TURMA_ATUAL;
+    var sub = document.getElementById('epi-subconteudo');
+
+    var linhasPart = t.participantes.map(function (p) {
+      return '<tr>' +
+        '<td>' + escaparHtml(p.nome) + '</td>' +
+        '<td><input type="checkbox" ' + (p.presente ? 'checked' : '') + ' onchange="marcarPresencaEpi_(\'' + p.id + '\', this.checked)"></td>' +
+        '<td>' + (p.certificadoUrl ? '<a href="' + p.certificadoUrl + '" target="_blank">Ver certificado</a>' : '—') + '</td>' +
+        '<td><button class="botao-perigo" onclick="removerParticipanteEpi_(\'' + p.id + '\')">Remover</button></td>' +
+        '</tr>';
+    }).join('');
+
+    sub.innerHTML =
+      '<button class="botao-secundario" onclick="mudarAbaEpi_(\'turmas\')">← Voltar para Turmas</button>' +
+      '<div class="cartao">' +
+      '<h3>' + escaparHtml(t.nomeTreinamento) + ' — ' + escaparHtml(t.modalidade) + '</h3>' +
+      '<p>' + (t.norma ? escaparHtml(t.norma) + ' · ' : '') + t.cargaHoraria + 'h · ' + t.dataInicio + (t.dataFim && t.dataFim !== t.dataInicio ? ' a ' + t.dataFim : '') + '</p>' +
+      '<p>Instrutor: ' + escaparHtml(t.instrutor || '—') + (t.instrutorRegistro ? ' (' + escaparHtml(t.instrutorRegistro) + ')' : '') +
+      ' · Responsável Técnico: ' + escaparHtml(t.responsavelTecnico || '(usa o da Empresa)') + (t.responsavelTecnicoRegistro ? ' (' + escaparHtml(t.responsavelTecnicoRegistro) + ')' : '') +
+      ' · Local: ' + escaparHtml(t.local || '—') + ' · Status: <span class="selo">' + escaparHtml(t.status) + '</span></p>' +
+      '<div class="barra-acoes">' +
+      '<button class="botao-secundario" onclick="gerarListaPresencaEpi_(\'' + t.id + '\')">Gerar Lista de Presença (PDF)</button> ' +
+      '<button class="botao-primario" onclick="encerrarTurmaEpi_(\'' + t.id + '\')">Encerrar Turma e Gerar Certificados</button> ' +
+      '<button class="botao-perigo" onclick="excluirTurmaEpi_(\'' + t.id + '\')">Excluir Turma</button>' +
+      '</div>' +
+      '<table><thead><tr><th>Participante</th><th>Presente</th><th>Certificado</th><th>Ações</th></tr></thead>' +
+      '<tbody>' + (linhasPart || '<tr><td colspan="4">Nenhum participante.</td></tr>') + '</tbody></table>' +
+      '</div>';
+  }
+
+  function marcarPresencaEpi_(participanteId, presente) {
+    google.script.run
+      .withFailureHandler(mostrarErroGeral)
+      .marcarPresenca(ESTADO.token, participanteId, presente);
+  }
+
+  function removerParticipanteEpi_(participanteId) {
+    google.script.run
+      .withSuccessHandler(function () { abrirDetalheTurmaEpi_(EPI_TURMA_ATUAL.id); })
+      .withFailureHandler(mostrarErroGeral)
+      .removerParticipante(ESTADO.token, participanteId);
+  }
+
+  function excluirTurmaEpi_(turmaId) {
+    google.script.run
+      .withSuccessHandler(function () { mudarAbaEpi_('turmas'); })
+      .withFailureHandler(mostrarErroGeral)
+      .excluirTurma(ESTADO.token, turmaId);
+  }
+
+  function gerarListaPresencaEpi_(turmaId) {
+    mostrarAviso('Gerando lista de presença...', 'sucesso');
+    google.script.run
+      .withSuccessHandler(function (res) { mostrarAviso('Lista de presença gerada.', 'sucesso'); window.open(res.url, '_blank'); })
+      .withFailureHandler(mostrarErroGeral)
+      .gerarListaPresencaPdf(ESTADO.token, turmaId);
+  }
+
+  function encerrarTurmaEpi_(turmaId) {
+    mostrarAviso('Gerando certificados...', 'sucesso');
+    google.script.run
+      .withSuccessHandler(function () { mostrarAviso('Certificados gerados com sucesso.', 'sucesso'); abrirDetalheTurmaEpi_(turmaId); })
+      .withFailureHandler(mostrarErroGeral)
+      .encerrarTurmaEGerarCertificados(ESTADO.token, turmaId);
+  }
+
+  /* ===================== EQUIPAMENTOS (catálogo de itens de EPI) ===================== */
+
+  function carregarItensEpi_() {
+    google.script.run
+      .withSuccessHandler(function (lista) { EPI_ITENS_CACHE = lista; desenharItensEpi_(); })
+      .withFailureHandler(mostrarErroGeral)
+      .listarItensEpi(ESTADO.token);
+  }
+
+  function desenharItensEpi_() {
+    var sub = document.getElementById('epi-subconteudo');
+    var linhas = EPI_ITENS_CACHE.map(function (i) {
+      return '<tr><td>' + escaparHtml(i.nome) + '</td><td>' + escaparHtml(i.ca || '—') + '</td>' +
+        '<td><span class="selo ' + (i.ativo ? 'selo-ativo' : 'selo-inativo') + '">' + (i.ativo ? 'Ativo' : 'Inativo') + '</span></td>' +
+        '<td><button class="botao-secundario" onclick="abrirFormItemEpi_(\'' + i.id + '\')">Editar</button> ' +
+        '<button class="' + (i.ativo ? 'botao-perigo' : 'botao-secundario') + '" onclick="alternarItemEpi_(\'' + i.id + '\', ' + (!i.ativo) + ')">' + (i.ativo ? 'Desativar' : 'Ativar') + '</button></td></tr>';
+    }).join('');
+
+    sub.innerHTML =
+      '<div class="barra-acoes"><button class="botao-primario" onclick="abrirFormItemEpi_(null)">Novo Equipamento</button></div>' +
+      '<div class="cartao"><table><thead><tr><th>Equipamento</th><th>CA</th><th>Status</th><th>Ações</th></tr></thead>' +
+      '<tbody>' + (linhas || '<tr><td colspan="4">Nenhum equipamento cadastrado.</td></tr>') + '</tbody></table></div>' +
+      '<div id="epi-form-item"></div>';
+  }
+
+  function abrirFormItemEpi_(id) {
+    var item = id ? EPI_ITENS_CACHE.filter(function (i) { return i.id === id; })[0] : null;
+    var box = document.getElementById('epi-form-item');
+    box.innerHTML =
+      '<div class="cartao"><h3>' + (item ? 'Editar Equipamento' : 'Novo Equipamento') + '</h3>' +
+      '<div id="epi-item-erro" class="mensagem-erro"></div>' +
+      '<label>Nome</label><input type="text" id="epi-item-nome" value="' + (item ? escaparHtml(item.nome) : '') + '">' +
+      '<label>Certificado de Aprovação (CA)</label><input type="text" id="epi-item-ca" value="' + (item ? escaparHtml(item.ca || '') : '') + '">' +
+      '<div class="barra-acoes">' +
+      '<button class="botao-primario" onclick="salvarItemEpi_(' + (item ? '\'' + item.id + '\'' : 'null') + ')">Salvar</button> ' +
+      '<button class="botao-secundario" onclick="document.getElementById(\'epi-form-item\').innerHTML=\'\'">Cancelar</button>' +
+      '</div></div>';
+  }
+
+  function salvarItemEpi_(id) {
+    var dados = {
+      nome: document.getElementById('epi-item-nome').value.trim(),
+      ca: document.getElementById('epi-item-ca').value.trim()
+    };
+    var erroBox = document.getElementById('epi-item-erro');
+    erroBox.style.display = 'none';
+
+    var chamada = google.script.run
+      .withSuccessHandler(function () { carregarItensEpi_(); })
+      .withFailureHandler(function (erro) {
+        erroBox.textContent = erro.message || 'Erro ao salvar equipamento.';
+        erroBox.style.display = 'block';
+      });
+    if (id) chamada.editarItemEpi(ESTADO.token, id, dados);
+    else chamada.criarItemEpi(ESTADO.token, dados);
+  }
+
+  function alternarItemEpi_(id, ativo) {
+    google.script.run
+      .withSuccessHandler(function () { carregarItensEpi_(); })
+      .withFailureHandler(mostrarErroGeral)
+      .alternarStatusItemEpi(ESTADO.token, id, ativo);
+  }
+
+  /* ===================== FICHAS DE EPI (entregas por funcionário) ===================== */
+
+  function carregarFichasEpi_() {
+    carregarFuncionariosEpi_(function () {
+      if (EPI_ITENS_CACHE.length === 0) {
+        google.script.run.withSuccessHandler(function (lista) { EPI_ITENS_CACHE = lista; desenharFichasEpi_(); })
+          .withFailureHandler(mostrarErroGeral).listarItensEpi(ESTADO.token);
+      } else {
+        desenharFichasEpi_();
+      }
+    });
+  }
+
+  function desenharFichasEpi_() {
+    var sub = document.getElementById('epi-subconteudo');
+    var opcoesFuncionarios = '<option value="">Selecione um funcionário...</option>' + EPI_FUNCIONARIOS_CACHE.map(function (f) {
+      return '<option value="' + f.id + '"' + (f.id === EPI_FUNCIONARIO_FICHA_ATUAL ? ' selected' : '') + '>' + escaparHtml(f.nome) + '</option>';
+    }).join('');
+
+    sub.innerHTML =
+      '<div class="cartao"><label>Funcionário</label><select id="epi-ficha-funcionario" onchange="selecionarFuncionarioFichaEpi_(this.value)">' + opcoesFuncionarios + '</select></div>' +
+      '<div id="epi-ficha-detalhe"></div>' +
+      '<div id="epi-os-cartao"></div>';
+
+    if (EPI_FUNCIONARIO_FICHA_ATUAL) desenharDetalheFichaEpi_();
+    carregarCargosOsEpi_(desenharCartaoOsEpi_);
+  }
+
+  function selecionarFuncionarioFichaEpi_(funcionarioId) {
+    EPI_FUNCIONARIO_FICHA_ATUAL = funcionarioId;
+    if (!funcionarioId) { document.getElementById('epi-ficha-detalhe').innerHTML = ''; return; }
+    desenharDetalheFichaEpi_();
+  }
+
+  function desenharDetalheFichaEpi_() {
+    var box = document.getElementById('epi-ficha-detalhe');
+    box.innerHTML = 'Carregando...';
+    google.script.run
+      .withSuccessHandler(function (entregas) {
+        var opcoesItens = EPI_ITENS_CACHE.filter(function (i) { return i.ativo; }).map(function (i) {
+          return '<option value="' + i.id + '">' + escaparHtml(i.nome) + (i.ca ? ' (CA ' + escaparHtml(i.ca) + ')' : '') + '</option>';
+        }).join('');
+
+        var linhas = entregas.map(function (e) {
+          return '<tr><td>' + e.dataEntrega + '</td><td>' + escaparHtml(e.nomeItem) + '</td><td>' + escaparHtml(e.ca || '—') + '</td><td>' + e.quantidade + '</td>' +
+            '<td>' + (e.dataValidadeTroca || '—') + '</td>' +
+            '<td><button class="botao-perigo" onclick="excluirEntregaEpi_(\'' + e.id + '\')">Excluir</button></td></tr>';
+        }).join('');
+
+        box.innerHTML =
+          '<div class="cartao"><h3>Registrar Entrega</h3>' +
+          '<div id="epi-entrega-erro" class="mensagem-erro"></div>' +
+          '<label>Equipamento</label><select id="epi-entrega-item">' + opcoesItens + '</select>' +
+          '<label>Quantidade</label><input type="number" id="epi-entrega-qtd" value="1" min="1">' +
+          '<label>Data de Entrega</label><input type="date" id="epi-entrega-data">' +
+          '<label>Próxima Troca (opcional)</label><input type="date" id="epi-entrega-troca">' +
+          '<div class="barra-acoes">' +
+          '<button class="botao-primario" onclick="registrarEntregaEpiClick_()">Registrar</button> ' +
+          '<button class="botao-secundario" onclick="gerarFichaEpiClick_()">Gerar Ficha de EPI (PDF)</button>' +
+          '</div></div>' +
+          '<div class="cartao"><table><thead><tr><th>Data</th><th>Equipamento</th><th>CA</th><th>Qtd</th><th>Próx. Troca</th><th>Ações</th></tr></thead>' +
+          '<tbody>' + (linhas || '<tr><td colspan="6">Nenhuma entrega registrada.</td></tr>') + '</tbody></table></div>';
+      })
+      .withFailureHandler(mostrarErroGeral)
+      .listarEntregasFuncionario(ESTADO.token, EPI_FUNCIONARIO_FICHA_ATUAL);
+  }
+
+  function registrarEntregaEpiClick_() {
+    var dados = {
+      funcionarioId: EPI_FUNCIONARIO_FICHA_ATUAL,
+      itemId: document.getElementById('epi-entrega-item').value,
+      quantidade: document.getElementById('epi-entrega-qtd').value,
+      dataEntrega: document.getElementById('epi-entrega-data').value,
+      dataValidadeTroca: document.getElementById('epi-entrega-troca').value
+    };
+    var erroBox = document.getElementById('epi-entrega-erro');
+    erroBox.style.display = 'none';
+
+    google.script.run
+      .withSuccessHandler(function () { desenharDetalheFichaEpi_(); })
+      .withFailureHandler(function (erro) {
+        erroBox.textContent = erro.message || 'Erro ao registrar entrega.';
+        erroBox.style.display = 'block';
+      })
+      .registrarEntregaEpi(ESTADO.token, dados);
+  }
+
+  function excluirEntregaEpi_(id) {
+    google.script.run
+      .withSuccessHandler(function () { desenharDetalheFichaEpi_(); })
+      .withFailureHandler(mostrarErroGeral)
+      .excluirEntregaEpi(ESTADO.token, id);
+  }
+
+  function carregarCargosOsEpi_(cb) {
+    if (EPI_CARGOS_OS_CACHE) { cb(); return; }
+    google.script.run
+      .withSuccessHandler(function (lista) { EPI_CARGOS_OS_CACHE = lista; cb(); })
+      .withFailureHandler(mostrarErroGeral)
+      .listarCargosOrdemServicoEpi(ESTADO.token);
+  }
+
+  function desenharCartaoOsEpi_() {
+    var box = document.getElementById('epi-os-cartao');
+    if (!box || !EPI_CARGOS_OS_CACHE) return;
+    var opcoes = '<option value="">Automático (pelo cargo cadastrado do funcionário)</option>' + EPI_CARGOS_OS_CACHE.map(function (c) {
+      return '<option value="' + c.id + '">' + escaparHtml(c.nome) + ' (GES ' + c.ges + ')</option>';
+    }).join('');
+    box.innerHTML =
+      '<div class="cartao"><h3>Ordem de Serviço (NR-1)</h3>' +
+      '<p>Ordem de Serviço de Segurança e Saúde no Trabalho com riscos, EPI, treinamentos e exames do cargo, conforme o PCMSO, com termo de ciência e assinaturas.</p>' +
+      '<label>Cargo</label><select id="epi-os-cargo">' + opcoes + '</select>' +
+      '<div class="barra-acoes">' +
+      '<button class="botao-primario" onclick="gerarOsFuncionarioClick_()">Gerar Ordem de Serviço do funcionário (PDF)</button> ' +
+      '<button class="botao-primario" onclick="baixarDocumentosColaboradorClick_()">Baixar todos os documentos do colaborador</button> ' +
+      '<button class="botao-secundario" onclick="gerarOsModelosClick_()">Gerar modelos de todos os cargos (PDF)</button>' +
+      '</div><div id="epi-os-status"></div></div>';
+  }
+
+  function gerarOsFuncionarioClick_() {
+    if (!EPI_FUNCIONARIO_FICHA_ATUAL) { mostrarAviso('Selecione um funcionário primeiro.', 'erro'); return; }
+    var cargoId = document.getElementById('epi-os-cargo').value;
+    mostrarAviso('Gerando Ordem de Serviço...', 'sucesso');
+    google.script.run
+      .withSuccessHandler(function (res) { mostrarAviso('Ordem de Serviço gerada (' + res.cargo + ').', 'sucesso'); window.open(res.url, '_blank'); })
+      .withFailureHandler(mostrarErroGeral)
+      .gerarOrdemServicoPdf(ESTADO.token, EPI_FUNCIONARIO_FICHA_ATUAL, cargoId);
+  }
+
+  function baixarArquivoBase64Epi_(nome, base64) {
+    var binario = atob(base64);
+    var bytes = new Uint8Array(binario.length);
+    for (var i = 0; i < binario.length; i++) bytes[i] = binario.charCodeAt(i);
+    var url = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
+    var a = document.createElement('a');
+    a.href = url;
+    a.download = nome;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(function () { URL.revokeObjectURL(url); }, 30000);
+  }
+
+  function baixarDocumentosColaboradorClick_() {
+    if (!EPI_FUNCIONARIO_FICHA_ATUAL) { mostrarAviso('Selecione um funcionário primeiro.', 'erro'); return; }
+    if (EPI_OS_GERANDO) { mostrarAviso('Aguarde, já existe uma geração em andamento.', 'erro'); return; }
+    EPI_OS_GERANDO = true;
+    var status = document.getElementById('epi-os-status');
+    status.textContent = 'Preparando os documentos do colaborador... pode levar cerca de 30 segundos. Não feche esta tela.';
+    var cargoId = document.getElementById('epi-os-cargo').value;
+    google.script.run
+      .withSuccessHandler(function (res) {
+        EPI_OS_GERANDO = false;
+        res.arquivos.forEach(function (a, i) {
+          setTimeout(function () { baixarArquivoBase64Epi_(a.nome, a.base64); }, i * 800);
+        });
+        var html = res.arquivos.length + ' arquivo(s) enviado(s) para download. Se o navegador pedir, permita downloads múltiplos.';
+        if (res.arquivos.length) {
+          html += '<ul>' + res.arquivos.map(function (a) { return '<li><a href="' + a.url + '" target="_blank">' + escaparHtml(a.nome) + '</a></li>'; }).join('') + '</ul>';
+        }
+        if (res.avisos.length) {
+          html += '<p>' + res.avisos.map(function (t) { return escaparHtml(t); }).join('<br>') + '</p>';
+        }
+        status.innerHTML = html;
+        mostrarAviso('Documentos de ' + res.funcionario + ' preparados.', 'sucesso');
+      })
+      .withFailureHandler(function (erro) { EPI_OS_GERANDO = false; status.textContent = ''; mostrarErroGeral(erro); })
+      .baixarDocumentosColaboradorEpi(ESTADO.token, EPI_FUNCIONARIO_FICHA_ATUAL, cargoId);
+  }
+
+  function gerarOsModelosClick_() {
+    if (EPI_OS_GERANDO) { mostrarAviso('A geração já está em andamento.', 'erro'); return; }
+    EPI_OS_GERANDO = true;
+    var status = document.getElementById('epi-os-status');
+    var geradosTotal = 0;
+    function lote(inicio) {
+      status.textContent = 'Gerando modelos... ' + inicio + ' de ' + EPI_CARGOS_OS_CACHE.length + '. Aguarde, não feche esta tela.';
+      google.script.run
+        .withSuccessHandler(function (res) {
+          geradosTotal += res.gerados.length;
+          if (res.concluido) {
+            EPI_OS_GERANDO = false;
+            status.innerHTML = 'Concluído: ' + geradosTotal + ' modelos gerados. <a href="' + res.pastaUrl + '" target="_blank">Abrir a pasta no Drive</a>';
+            mostrarAviso('Modelos de Ordem de Serviço gerados.', 'sucesso');
+          } else {
+            lote(res.proximo);
+          }
+        })
+        .withFailureHandler(function (erro) { EPI_OS_GERANDO = false; status.textContent = ''; mostrarErroGeral(erro); })
+        .gerarOrdensServicoModelosEpi(ESTADO.token, inicio, 4);
+    }
+    lote(0);
+  }
+
+  function gerarFichaEpiClick_() {
+    mostrarAviso('Gerando ficha de EPI...', 'sucesso');
+    google.script.run
+      .withSuccessHandler(function (res) { mostrarAviso('Ficha de EPI gerada.', 'sucesso'); window.open(res.url, '_blank'); })
+      .withFailureHandler(mostrarErroGeral)
+      .gerarFichaEpiPdf(ESTADO.token, EPI_FUNCIONARIO_FICHA_ATUAL);
+  }
+
+  /* ===================== COMPARTILHADO ===================== */
+
+  function carregarFuncionariosEpi_(callback) {
+    if (EPI_FUNCIONARIOS_CACHE.length > 0) { callback(); return; }
+    google.script.run
+      .withSuccessHandler(function (lista) { EPI_FUNCIONARIOS_CACHE = lista; callback(); })
+      .withFailureHandler(mostrarErroGeral)
+      .listarFuncionariosParaTreinamento(ESTADO.token);
+  }
+
+  /* ===================== INSTRUTORES / ASSINATURAS ===================== */
+
+  function carregarInstrutoresEpi_(callback) {
+    google.script.run
+      .withSuccessHandler(function (lista) { EPI_INSTRUTORES_CACHE = lista; if (callback) callback(); })
+      .withFailureHandler(mostrarErroGeral)
+      .listarInstrutoresEpi(ESTADO.token);
+  }
+
+  function preencherRegistroAssinanteEpi_(idNome, idRegistro) {
+    var nome = document.getElementById(idNome).value.trim().toLowerCase();
+    var achado = EPI_INSTRUTORES_CACHE.filter(function (x) { return x.ativo && x.nome.trim().toLowerCase() === nome; })[0];
+    var campo = document.getElementById(idRegistro);
+    if (achado && achado.registro && campo && !campo.value) campo.value = achado.registro;
+  }
+
+  // Máscara 000.000.000-00 enquanto digita.
+  function mascararCpfEpi_(campo) {
+    var d = campo.value.replace(/\D/g, '').substring(0, 11);
+    var r = d;
+    if (d.length > 9) r = d.substring(0, 3) + '.' + d.substring(3, 6) + '.' + d.substring(6, 9) + '-' + d.substring(9);
+    else if (d.length > 6) r = d.substring(0, 3) + '.' + d.substring(3, 6) + '.' + d.substring(6);
+    else if (d.length > 3) r = d.substring(0, 3) + '.' + d.substring(3);
+    campo.value = r;
+  }
+
+  function desenharInstrutoresEpi_() {
+    var sub = document.getElementById('epi-subconteudo');
+    var linhas = EPI_INSTRUTORES_CACHE.map(function (x) {
+      return '<tr>' +
+        '<td>' + escaparHtml(x.nome) + '</td>' +
+        '<td>' + escaparHtml(x.registro || '—') + '</td>' +
+        '<td>' + escaparHtml(x.cpf || '—') + '</td>' +
+        '<td>' + escaparHtml(x.funcao || '—') + '</td>' +
+        '<td>' + (x.temAssinatura ? 'Salva' : '—') + '</td>' +
+        '<td><span class="selo ' + (x.ativo ? 'selo-ativo' : 'selo-inativo') + '">' + (x.ativo ? 'Ativo' : 'Inativo') + '</span></td>' +
+        '<td>' +
+        '<button class="botao-secundario" data-id="' + escaparHtml(x.id) + '" onclick="abrirFormInstrutorEpi_(this.dataset.id)">Editar</button> ' +
+        '<button class="' + (x.ativo ? 'botao-perigo' : 'botao-secundario') + '" data-id="' + escaparHtml(x.id) + '" data-ativo="' + (x.ativo ? '0' : '1') + '" onclick="alternarInstrutorEpi_(this.dataset.id, this.dataset.ativo === \'1\')">' + (x.ativo ? 'Desativar' : 'Ativar') + '</button>' +
+        '</td></tr>';
+    }).join('');
+
+    sub.innerHTML =
+      '<div class="barra-acoes"><button class="botao-primario" onclick="abrirFormInstrutorEpi_(null)">Novo Instrutor / Responsável</button></div>' +
+      '<div class="cartao"><table><thead><tr><th>Nome</th><th>Registro</th><th>CPF</th><th>Função</th><th>Assinatura</th><th>Status</th><th>Ações</th></tr></thead>' +
+      '<tbody>' + (linhas || '<tr><td colspan="7">Nenhum cadastro. Cadastre o instrutor e o responsável técnico com a imagem da assinatura.</td></tr>') + '</tbody></table></div>' +
+      '<div id="epi-form-instrutor"></div>' +
+      '<h3 style="margin-top:24px">Assinaturas dos funcionários</h3>' +
+      '<div id="epi-assin-func"></div>' +
+      '<div id="epi-form-func-assin"></div>';
+    carregarFuncionariosEpi_(function () {
+      google.script.run
+        .withSuccessHandler(function (ids) { EPI_ASSIN_FUNC_IDS = ids; desenharAssinaturasFuncionariosEpi_(); })
+        .withFailureHandler(mostrarErroGeral)
+        .listarAssinaturasFuncionariosEpi(ESTADO.token);
+    });
+  }
+
+  function desenharAssinaturasFuncionariosEpi_() {
+    var box = document.getElementById('epi-assin-func');
+    if (!box) return;
+    var filtro = EPI_ASSIN_FUNC_FILTRO.trim().toLowerCase();
+    var linhas = EPI_FUNCIONARIOS_CACHE.filter(function (f) {
+      return !filtro || String(f.nome).toLowerCase().indexOf(filtro) !== -1;
+    }).map(function (f) {
+      var tem = EPI_ASSIN_FUNC_IDS.indexOf(String(f.id)) !== -1;
+      return '<tr>' +
+        '<td>' + escaparHtml(f.nome) + '</td>' +
+        '<td>' + escaparHtml(f.cpf || '—') + '</td>' +
+        '<td>' + (tem ? 'Salva' : '—') + '</td>' +
+        '<td><button class="botao-secundario" data-id="' + escaparHtml(String(f.id)) + '" onclick="abrirFormAssinaturaFuncEpi_(this.dataset.id)">' + (tem ? 'Alterar' : 'Carregar') + '</button></td>' +
+        '</tr>';
+    }).join('');
+    box.innerHTML =
+      '<input type="text" id="epi-assin-func-filtro" placeholder="Buscar funcionário..." value="' + escaparHtml(EPI_ASSIN_FUNC_FILTRO) + '" oninput="EPI_ASSIN_FUNC_FILTRO = this.value; desenharAssinaturasFuncionariosEpi_(); var c = document.getElementById(\'epi-assin-func-filtro\'); c.focus(); c.setSelectionRange(c.value.length, c.value.length);">' +
+      '<div class="cartao"><table><thead><tr><th>Funcionário</th><th>CPF</th><th>Assinatura</th><th>Ações</th></tr></thead>' +
+      '<tbody>' + (linhas || '<tr><td colspan="4">Nenhum funcionário encontrado.</td></tr>') + '</tbody></table></div>';
+  }
+
+  function abrirFormAssinaturaFuncEpi_(funcionarioId) {
+    var func = EPI_FUNCIONARIOS_CACHE.filter(function (f) { return String(f.id) === String(funcionarioId); })[0];
+    if (!func) return;
+    var tem = EPI_ASSIN_FUNC_IDS.indexOf(String(funcionarioId)) !== -1;
+    EPI_ASSINATURA_NOVA = null;
+    EPI_ASSINATURA_REMOVER = false;
+    document.getElementById('epi-form-instrutor').innerHTML = '';
+    var box = document.getElementById('epi-form-func-assin');
+    box.innerHTML =
+      '<div class="cartao">' +
+      '<h3>Assinatura de ' + escaparHtml(func.nome) + '</h3>' +
+      '<div id="epi-instrutor-erro" class="mensagem-erro"></div>' +
+      '<label>Imagem da assinatura (PNG ou JPG; de preferência com fundo transparente ou branco)</label>' +
+      '<input type="file" id="epi-instr-arquivo" accept="image/png,image/jpeg" onchange="lerAssinaturaEpi_(this)">' +
+      '<div id="epi-instr-preview" style="margin:8px 0;min-height:20px"></div>' +
+      '<div class="barra-acoes">' +
+      '<button class="botao-primario" data-id="' + escaparHtml(String(funcionarioId)) + '" onclick="salvarAssinaturaFuncEpi_(this.dataset.id)">Salvar</button> ' +
+      (tem ? '<button class="botao-perigo" onclick="removerAssinaturaEpi_()">Remover assinatura</button> ' : '') +
+      '<button class="botao-secundario" onclick="document.getElementById(\'epi-form-func-assin\').innerHTML=\'\'">Cancelar</button>' +
+      '</div></div>';
+    box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+
+    if (tem) {
+      var prev = document.getElementById('epi-instr-preview');
+      prev.textContent = 'Carregando assinatura salva...';
+      google.script.run
+        .withSuccessHandler(function (uri) { mostrarPreviaAssinaturaEpi_(uri); })
+        .withFailureHandler(function () { prev.textContent = ''; })
+        .obterAssinaturaFuncionarioEpi(ESTADO.token, funcionarioId);
+    }
+  }
+
+  function salvarAssinaturaFuncEpi_(funcionarioId) {
+    var erroBox = document.getElementById('epi-instrutor-erro');
+    erroBox.style.display = 'none';
+    if (!EPI_ASSINATURA_NOVA && !EPI_ASSINATURA_REMOVER) {
+      erroBox.textContent = 'Escolha uma imagem de assinatura para salvar.';
+      erroBox.style.display = 'block';
+      return;
+    }
+    google.script.run
+      .withSuccessHandler(function () { mostrarAviso('Assinatura salva.', 'sucesso'); mudarAbaEpi_('instrutores'); })
+      .withFailureHandler(function (erro) {
+        erroBox.textContent = erro.message || 'Erro ao salvar assinatura.';
+        erroBox.style.display = 'block';
+      })
+      .salvarAssinaturaFuncionarioEpi(ESTADO.token, funcionarioId, { assinatura: EPI_ASSINATURA_NOVA, removerAssinatura: EPI_ASSINATURA_REMOVER });
+  }
+
+  function abrirFormInstrutorEpi_(id) {
+    var item = id ? EPI_INSTRUTORES_CACHE.filter(function (x) { return x.id === id; })[0] : null;
+    EPI_ASSINATURA_NOVA = null;
+    EPI_ASSINATURA_REMOVER = false;
+    var boxFunc = document.getElementById('epi-form-func-assin');
+    if (boxFunc) boxFunc.innerHTML = '';
+    var box = document.getElementById('epi-form-instrutor');
+    box.innerHTML =
+      '<div class="cartao">' +
+      '<h3>' + (item ? 'Editar Instrutor / Responsável' : 'Novo Instrutor / Responsável') + '</h3>' +
+      '<div id="epi-instrutor-erro" class="mensagem-erro"></div>' +
+      '<label>Nome (igual ao que é escolhido na turma)</label><input type="text" id="epi-instr-nome" value="' + (item ? escaparHtml(item.nome) : '') + '">' +
+      '<label>Registro (conselho / órgão de classe)</label><input type="text" id="epi-instr-registro" placeholder="Ex.: CREA 000000" value="' + (item ? escaparHtml(item.registro) : '') + '">' +
+      '<label>CPF</label><input type="text" id="epi-instr-cpf" inputmode="numeric" maxlength="14" placeholder="000.000.000-00" oninput="mascararCpfEpi_(this)" value="' + (item ? escaparHtml(item.cpf || '') : '') + '">' +
+      '<label>Função</label><input type="text" id="epi-instr-funcao" placeholder="Ex.: Instrutor, Responsável Técnico" value="' + (item ? escaparHtml(item.funcao) : '') + '">' +
+      '<label>Imagem da assinatura (PNG ou JPG; de preferência com fundo transparente ou branco)</label>' +
+      '<input type="file" id="epi-instr-arquivo" accept="image/png,image/jpeg" onchange="lerAssinaturaEpi_(this)">' +
+      '<div id="epi-instr-preview" style="margin:8px 0;min-height:20px"></div>' +
+      '<div class="barra-acoes">' +
+      '<button class="botao-primario" data-id="' + (item ? escaparHtml(item.id) : '') + '" onclick="salvarInstrutorEpi_(this.dataset.id)">Salvar</button> ' +
+      (item && item.temAssinatura ? '<button class="botao-perigo" onclick="removerAssinaturaEpi_()">Remover assinatura</button> ' : '') +
+      '<button class="botao-secundario" onclick="document.getElementById(\'epi-form-instrutor\').innerHTML=\'\'">Cancelar</button>' +
+      '</div></div>';
+
+    if (item && item.temAssinatura) {
+      var prev = document.getElementById('epi-instr-preview');
+      prev.textContent = 'Carregando assinatura salva...';
+      google.script.run
+        .withSuccessHandler(function (uri) { mostrarPreviaAssinaturaEpi_(uri); })
+        .withFailureHandler(function () { prev.textContent = ''; })
+        .obterAssinaturaEpi(ESTADO.token, item.id);
+    }
+  }
+
+  function mostrarPreviaAssinaturaEpi_(uri) {
+    var prev = document.getElementById('epi-instr-preview');
+    if (!prev) return;
+    prev.innerHTML = uri
+      ? '<div style="background:#fff;border:1px solid #D8DCE3;border-radius:6px;display:inline-block;padding:6px"><img src="' + uri + '" style="max-width:260px;max-height:100px;display:block" alt="Assinatura"></div>'
+      : '';
+  }
+
+  // Lê o arquivo, reduz para no máximo 600 x 240 px (mantendo a proporção) e guarda como PNG.
+  function lerAssinaturaEpi_(input) {
+    var arquivo = input.files && input.files[0];
+    var erroBox = document.getElementById('epi-instrutor-erro');
+    erroBox.style.display = 'none';
+    if (!arquivo) return;
+    if (!/^image\/(png|jpeg)$/.test(arquivo.type)) {
+      erroBox.textContent = 'Use uma imagem PNG ou JPG.';
+      erroBox.style.display = 'block';
+      input.value = '';
+      return;
+    }
+    var leitor = new FileReader();
+    leitor.onload = function () {
+      var img = new Image();
+      img.onload = function () {
+        var fator = Math.min(1, 600 / img.width, 240 / img.height);
+        var canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(img.width * fator));
+        canvas.height = Math.max(1, Math.round(img.height * fator));
+        canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+        EPI_ASSINATURA_NOVA = canvas.toDataURL('image/png');
+        EPI_ASSINATURA_REMOVER = false;
+        mostrarPreviaAssinaturaEpi_(EPI_ASSINATURA_NOVA);
+      };
+      img.onerror = function () {
+        erroBox.textContent = 'Não foi possível ler a imagem.';
+        erroBox.style.display = 'block';
+      };
+      img.src = leitor.result;
+    };
+    leitor.readAsDataURL(arquivo);
+  }
+
+  function removerAssinaturaEpi_() {
+    EPI_ASSINATURA_NOVA = null;
+    EPI_ASSINATURA_REMOVER = true;
+    mostrarPreviaAssinaturaEpi_(null);
+    document.getElementById('epi-instr-preview').textContent = 'A assinatura será removida ao salvar.';
+  }
+
+  function salvarInstrutorEpi_(id) {
+    var dados = {
+      nome: document.getElementById('epi-instr-nome').value.trim(),
+      registro: document.getElementById('epi-instr-registro').value.trim(),
+      funcao: document.getElementById('epi-instr-funcao').value.trim(),
+      cpf: document.getElementById('epi-instr-cpf').value.trim(),
+      assinatura: EPI_ASSINATURA_NOVA,
+      removerAssinatura: EPI_ASSINATURA_REMOVER
+    };
+    var erroBox = document.getElementById('epi-instrutor-erro');
+    erroBox.style.display = 'none';
+    google.script.run
+      .withSuccessHandler(function () { mostrarAviso('Cadastro salvo.', 'sucesso'); mudarAbaEpi_('instrutores'); })
+      .withFailureHandler(function (erro) {
+        erroBox.textContent = erro.message || 'Erro ao salvar cadastro.';
+        erroBox.style.display = 'block';
+      })
+      .salvarInstrutorEpi(ESTADO.token, id || null, dados);
+  }
+
+  function alternarInstrutorEpi_(id, ativo) {
+    google.script.run
+      .withSuccessHandler(function () { mudarAbaEpi_('instrutores'); })
+      .withFailureHandler(mostrarErroGeral)
+      .alternarStatusInstrutorEpi(ESTADO.token, id, ativo);
+  }
+</script>
