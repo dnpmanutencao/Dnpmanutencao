@@ -112,7 +112,7 @@ function tTelaDiarios() {
 function tTelaFreq() {
   var l = tCarrega('freq_' + T.mes, 'listarResumoFrequencia', [T.mes], 'tFreq');
   var h = gVoltar('auto') + tH('📅 Frequência e ponto') + tMesSel();
-  h += '<div class="card">' + tBtn('📨 Solicitações de ajuste do app', "tLimpa('ajustes');tLimpa('envErros');gIr('tAjustes')", 'lar') + '</div>';
+  h += '<div class="card">' + tBtn('📨 Solicitações de ajuste do app', "tLimpa('ajustes');tLimpa('envErros');gIr('tAjustes')", 'lar') + tBtn('🔑 Acessos e PIN do app de campo', "tLimpa('acessos');gIr('tAcessos')", 'sec') + tBtn('📍 Local das obras (cerca do ponto)', "tLimpa('acessos');gIr('tLocais')", 'sec') + '</div>';
   if (!l) { $('tela').innerHTML = h + tCarregando(); return; }
   $('tela').innerHTML = h + '<div class="card"><input id="t-busca" placeholder="🔎 Buscar funcionário"><ul class="lista" id="t-lista"></ul></div>';
   var pinta = function () {
@@ -146,7 +146,7 @@ function tTelaEspelho() {
   T.esp = e;
   T.situacoes = e.situacoes || ['Trabalhado', 'Falta', 'Falta justificada', 'Atestado', 'Folga', 'Férias', 'Feriado', 'Afastado'];
   var t = e.totais || {};
-  h += '<div class="card"><ul class="lista">' + Object.keys(t).filter(function (k) { return typeof t[k] !== 'object'; }).map(function (k) { return '<li><span>' + esc(mRot(k)) + '</span><b>' + esc(mVal(k, t[k])) + '</b></li>'; }).join('') + '</ul>' + tBtn('🖨️ Imprimir / PDF', 'tImprimirEspelho()', 'lar') + '</div>';
+  h += '<div class="card"><ul class="lista">' + Object.keys(t).filter(function (k) { return typeof t[k] !== 'object'; }).map(function (k) { return '<li><span>' + esc(mRot(k)) + '</span><b>' + esc(mVal(k, t[k])) + '</b></li>'; }).join('') + '</ul>' + tBtn('🖨️ Imprimir / PDF', 'tImprimirEspelho()', 'lar') + tBtn('🔑 Acesso / PIN do app', "T.acFid='" + tId(f.id) + "';T.acVolta='tEspelho';tLimpa('acessos');gIr('tAcesso')", 'sec') + '</div>';
   T.dias = e.dias || [];
   h += '<div class="card"><p class="muted" style="margin:0 0 6px">Toque num dia para corrigir</p>' + tLegendaOrigem() + '<ul class="lista">' + T.dias.map(function (d, i) {
     var r = d.registro || {}, bat = tMarcacoes(r);
@@ -803,3 +803,80 @@ function tAjusteDecidir(i, aprovar) {
   }).catch(function () {});
 }
 T_ROTAS.tAjustes = tTelaAjustes;
+
+
+// ================= ACESSOS DO APP DE CAMPO (PIN) E LOCAL DAS OBRAS =================
+var T_APP_CAMPO = 'https://dnpmanutencao.github.io/Dnpmanutencao/';
+function tCpfFmt(c) { c = String(c || '').replace(/\D/g, ''); return c.length === 11 ? c.slice(0, 3) + '.' + c.slice(3, 6) + '.' + c.slice(6, 9) + '-' + c.slice(9) : c; }
+function tTelaAcessos() {
+  var a = tCarrega('acessos', 'appAdminListar', [], 'tAcessos');
+  var h = gVoltar('tFreq') + tH('🔑 Acessos do app de campo', 'PIN para bater ponto e enviar RDO no DNP Campo');
+  if (!a) { $('tela').innerHTML = h + tCarregando(); return; }
+  var l = a.funcionarios || [];
+  $('tela').innerHTML = h + '<div class="card"><input id="t-busca" placeholder="🔎 Buscar funcionário"><ul class="lista" id="t-lista"></ul></div>';
+  var pinta = function () {
+    var q = aSemAcento($('t-busca').value);
+    $('t-lista').innerHTML = l.filter(function (f) { return !q || aSemAcento(f.nome + ' ' + f.cpf).indexOf(q) >= 0; }).map(function (f) {
+      var b = !f.temPin ? 'Sem PIN' : !f.ativo ? 'Bloqueado' : 'Liberado';
+      return tLi("T.acFid='" + tId(f.id) + "';T.acVolta='tAcessos';gIr('tAcesso')", esc(f.nome), b, 'CPF ' + esc(tCpfFmt(f.cpf) || '—') + (f.podeRdo ? ' · envia RDO' : '') + (f.gestor ? ' · gestor' : ''));
+    }).join('') || '<li class="muted">Nenhum funcionário.</li>';
+  };
+  $('t-busca').oninput = pinta; pinta();
+}
+function tTelaAcesso() {
+  var a = tCarrega('acessos', 'appAdminListar', [], 'tAcesso');
+  var h = gVoltar(T.acVolta || 'tAcessos');
+  if (!a) { $('tela').innerHTML = h + tCarregando(); return; }
+  var f = (a.funcionarios || []).filter(function (x) { return x.id === T.acFid; })[0];
+  if (!f) { $('tela').innerHTML = h + '<div class="card muted">Funcionário não encontrado (precisa estar ativo no RH).</div>'; return; }
+  var ck = function (id, v, txt) { return '<label style="display:flex;gap:8px;align-items:center;color:var(--texto);margin-top:10px"><input type="checkbox" id="' + id + '" style="width:auto"' + (v ? ' checked' : '') + '> ' + txt + '</label>'; };
+  h += tH('🔑 ' + esc(f.nome), 'Usuário (CPF): <b>' + esc(tCpfFmt(f.cpf) || 'sem CPF no RH') + '</b> · ' + (f.temPin ? 'já tem PIN' : 'ainda sem PIN'));
+  if (T.acPin && T.acPin.fid === f.id) {
+    var msg = 'Olá ' + f.nome.split(' ')[0] + ', segue seu acesso ao app DNP Campo (ponto e RDO):\n\nLink: ' + T_APP_CAMPO + '\nUsuário: seu CPF (' + String(f.cpf || '').replace(/\D/g, '') + ')\nPIN: ' + T.acPin.pin + '\n\nAbra o link no Chrome, toque nos 3 pontinhos e em "Instalar app" / "Adicionar à tela inicial". Permita localização e câmera.';
+    h += '<div class="card" style="border:2px solid var(--laranja)"><p class="muted" style="margin:0">Novo PIN (anote, ele não aparece de novo):</p><div style="font-size:38px;font-weight:800;letter-spacing:6px;text-align:center;margin:8px 0">' + esc(T.acPin.pin) + '</div>' +
+      '<a class="btn" style="display:block;text-align:center;text-decoration:none" target="_blank" href="https://wa.me/?text=' + encodeURIComponent(msg) + '">📲 Enviar pelo WhatsApp</a>' +
+      tBtn('📋 Copiar mensagem', 'tAcCopiar()', 'sec') + '</div>';
+    T.acMsg = msg;
+  }
+  h += '<div class="card">' + ck('ac-ativo', f.ativo, 'Acesso liberado (pode entrar no app)') + ck('ac-rdo', f.podeRdo, 'Pode enviar RDO') + ck('ac-gestor', f.gestor, 'Gestor (define local da obra, vê a equipe)') +
+    tBtn('💾 Salvar acesso', 'tAcSalvar(false)', 'lar') + tBtn(f.temPin ? '🔑 Gerar novo PIN' : '🔑 Gerar PIN', 'tAcSalvar(true)', 'sec') +
+    '<p class="muted" style="font-size:12px;margin:8px 0 0">Gerar um novo PIN invalida o anterior. O funcionário entra com o CPF (só números) e o PIN de 6 dígitos.</p></div>';
+  $('tela').innerHTML = h;
+}
+function tAcSalvar(gerar) {
+  if (gerar && !confirm('Gerar um novo PIN? O PIN anterior deixa de funcionar.')) return;
+  var fid = T.acFid, dados = { ativo: $('ac-ativo').checked || gerar, podeRdo: $('ac-rdo').checked, gestor: $('ac-gestor').checked, gerarPin: !!gerar };
+  tFn('appAdminSalvarAcesso', [fid, dados], gerar ? 'Gerando PIN...' : 'Salvando...').then(function (r) {
+    T.acPin = r && r.pin ? { fid: fid, pin: r.pin } : null;
+    tLimpa('acessos'); render();
+  }).catch(function () {});
+}
+function tAcCopiar() {
+  var t = T.acMsg || '';
+  (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(function () { aviso('Mensagem copiada.', 'ok'); }).catch(function () { prompt('Copie a mensagem:', t); });
+}
+function tTelaLocais() {
+  var a = tCarrega('acessos', 'appAdminListar', [], 'tLocais');
+  var h = gVoltar('tFreq') + tH('📍 Local das obras', 'Centro e raio da cerca usada para validar a batida de ponto');
+  if (!a) { $('tela').innerHTML = h + tCarregando(); return; }
+  T.locObras = a.obras || [];
+  h += '<div class="card"><p class="muted" style="margin:0;font-size:13px">Dica: no local da obra, toque em "Usar minha localização" e salve. Raio padrão 300 m.</p></div>';
+  h += T.locObras.map(function (o, i) {
+    return '<div class="card"><b>' + esc((o.cliente ? o.cliente + ' – ' : '') + o.titulo) + '</b>' + (o.lat ? '' : ' ' + aBadge('Sem local')) +
+      '<div class="row"><div><label>Latitude</label><input id="lo-lat' + i + '" inputmode="decimal" value="' + esc(o.lat == null ? '' : o.lat) + '"></div><div><label>Longitude</label><input id="lo-lng' + i + '" inputmode="decimal" value="' + esc(o.lng == null ? '' : o.lng) + '"></div><div style="flex:0 0 90px"><label>Raio (m)</label><input id="lo-r' + i + '" type="number" min="50" max="5000" value="' + esc(o.raio || 300) + '"></div></div>' +
+      '<div style="display:flex;gap:8px">' + tBtn('📍 Usar minha localização', 'tLocGps(' + i + ')', 'sec') + tBtn('💾 Salvar', 'tLocSalvar(' + i + ')', 'lar') + '</div>' +
+      (o.lat ? '<a class="muted" style="font-size:12px" target="_blank" href="https://maps.google.com/?q=' + o.lat + ',' + o.lng + '">ver no mapa</a>' : '') + '</div>';
+  }).join('');
+  $('tela').innerHTML = h;
+}
+function tLocGps(i) {
+  if (!navigator.geolocation) return aviso('Este aparelho não tem GPS.', 'err');
+  aviso('Buscando localização...');
+  navigator.geolocation.getCurrentPosition(function (p) { $('lo-lat' + i).value = p.coords.latitude.toFixed(6); $('lo-lng' + i).value = p.coords.longitude.toFixed(6); aviso('Localização preenchida (±' + Math.round(p.coords.accuracy) + ' m). Toque em Salvar.', 'ok'); },
+    function () { aviso('Não consegui a localização. Ative o GPS e permita o acesso.', 'err'); }, { enableHighAccuracy: true, timeout: 20000 });
+}
+function tLocSalvar(i) {
+  var o = T.locObras[i];
+  tFn('appAdminSalvarLocalObra', [o.id, $('lo-lat' + i).value, $('lo-lng' + i).value, $('lo-r' + i).value]).then(function () { tLimpa('acessos'); render(); }).catch(function () {});
+}
+T_ROTAS.tAcessos = tTelaAcessos; T_ROTAS.tAcesso = tTelaAcesso; T_ROTAS.tLocais = tTelaLocais;
