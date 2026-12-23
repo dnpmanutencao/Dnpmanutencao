@@ -3,8 +3,12 @@ function criarDocumentoComLetterhead_(nomeTemp, empresa) {
   if (!templateId) throw new Error('Template de proposta não configurado. Execute importarTemplateProposta() primeiro.');
 
   var copiaMeta = Drive.Files.copy({ name: nomeTemp }, templateId);
-  Utilities.sleep(2000);
-  var doc = DocumentApp.openById(copiaMeta.id);
+  // Abre assim que a cópia estiver pronta, em vez de esperar sempre 2 segundos.
+  var doc = null;
+  for (var t = 0; !doc; t++) {
+    try { doc = DocumentApp.openById(copiaMeta.id); }
+    catch (e) { if (t >= 5) throw e; Utilities.sleep(500); }
+  }
   var body = doc.getBody();
   body.clear();
   preencherPlaceholders_(doc.getFooter(), [empresa.nomeFantasia || '', empresa.site || '']);
@@ -169,8 +173,40 @@ function descreverDetalhamentoHoras_(m) {
   return texto;
 }
 
+// Baixa em paralelo as fotos já reduzidas pelo Drive (até 1000 px) e devolve { idDaFoto: blob }.
+// Foto sem miniatura fica de fora do mapa e o PDF usa o arquivo original.
+function carregarFotosReduzidas_(ids) {
+  var mapa = {}, vistos = {};
+  ids = ids.filter(function (id) { if (!id || vistos[id]) return false; vistos[id] = true; return true; });
+  var cab = { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() };
+  for (var i = 0; i < ids.length; i += 25) {
+    try {
+      var lote = ids.slice(i, i + 25), comLink = [];
+      UrlFetchApp.fetchAll(lote.map(function (id) {
+        return { url: 'https://www.googleapis.com/drive/v3/files/' + encodeURIComponent(id) + '?fields=thumbnailLink&supportsAllDrives=true', headers: cab, muteHttpExceptions: true };
+      })).forEach(function (resp, k) {
+        if (resp.getResponseCode() !== 200) return;
+        var link = JSON.parse(resp.getContentText()).thumbnailLink;
+        if (link) comLink.push({ id: lote[k], url: link.replace(/=s\d+$/, '=s1000') });
+      });
+      if (!comLink.length) continue;
+      UrlFetchApp.fetchAll(comLink.map(function (f) { return { url: f.url, headers: cab, muteHttpExceptions: true }; })).forEach(function (resp, k) {
+        if (resp.getResponseCode() !== 200) return;
+        var blob = resp.getBlob();
+        if (/^image\//.test(blob.getContentType() || '')) mapa[comLink[k].id] = blob;
+      });
+    } catch (e) { /* lote com falha: essas fotos usam o arquivo original */ }
+  }
+  return mapa;
+}
+
+function fotosDoPdf_(diario, soMedicao) {
+  return (diario.fotos || []).filter(function (f) { return f.id && (!soMedicao || f.medicao !== false); });
+}
+
 // soMedicao = true: no PDF da medição entram só as fotos marcadas para a medição (foto.medicao !== false).
-function preencherCorpoDiarioObra_(body, diario, soMedicao) {
+// fotosProntas (opcional): mapa de carregarFotosReduzidas_, para baixar as fotos de todos os RDOs de uma vez.
+function preencherCorpoDiarioObra_(body, diario, soMedicao, fotosProntas) {
   var tabelaInfo = body.appendTable([
     ['Data', diario.data],
     ['Clima', diario.clima || '—'],
@@ -238,17 +274,18 @@ function preencherCorpoDiarioObra_(body, diario, soMedicao) {
     body.appendParagraph(diario.ocorrencias);
   }
 
-  var fotosPdf = (diario.fotos || []).filter(function (f) { return !soMedicao || f.medicao !== false; });
+  var fotosPdf = fotosDoPdf_(diario, soMedicao);
   if (fotosPdf.length > 0) {
     var pFotos = body.appendParagraph('Registro Fotográfico');
     pFotos.setSpacingBefore(16).setSpacingAfter(6);
     pFotos.editAsText().setBold(true).setFontSize(11).setForegroundColor('#0B1A2E');
 
+    var prontas = fotosProntas || carregarFotosReduzidas_(fotosPdf.map(function (f) { return f.id; }));
     fotosPdf.forEach(function (foto) {
-      if (!foto.id) return;
       try {
-        var blob = DriveApp.getFileById(foto.id).getBlob();
-        var img = body.appendImage(blob);
+        var img = null;
+        if (prontas[foto.id]) { try { img = body.appendImage(prontas[foto.id]); } catch (e) { img = null; } }
+        if (!img) img = body.appendImage(DriveApp.getFileById(foto.id).getBlob());
         var larguraOriginal = img.getWidth();
         var alturaOriginal = img.getHeight();
         var novaLargura = Math.min(400, larguraOriginal);
@@ -485,11 +522,14 @@ function exportarMedicaoPdf(token, medicaoId, incluirDiarios, incluirDetalhament
 
   if (incluirDiarios) {
     var diariosVinculados = obterDiariosVinculadosMedicao_(medicaoId, medicao.projetoId);
+    var idsFotos = [];
+    diariosVinculados.forEach(function (diario) { fotosDoPdf_(diario, true).forEach(function (f) { idsFotos.push(f.id); }); });
+    var fotosProntas = carregarFotosReduzidas_(idsFotos);
     diariosVinculados.forEach(function (diario) {
       body.appendPageBreak();
       tituloDocumento_(body, 'RELATÓRIO DIÁRIO DE OBRA Nº ' + diario.numero);
       subtituloDocumento_(body, projeto.titulo + '  —  Cliente: ' + projeto.nomeCliente);
-      preencherCorpoDiarioObra_(body, diario, true);
+      preencherCorpoDiarioObra_(body, diario, true, fotosProntas);
     });
   }
 
