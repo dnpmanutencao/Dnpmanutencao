@@ -257,7 +257,7 @@ function duplicarOrcamento(token, orcamentoId) {
     var etapaOriginal = valoresEtapas[e];
     var novaEtapaId = Utilities.getUuid();
     mapaEtapas[etapaOriginal[0]] = novaEtapaId;
-    abaEtapas.appendRow([novaEtapaId, novoId, etapaOriginal[2], etapaOriginal[3], etapaOriginal[4], new Date()]);
+    abaEtapas.appendRow([novaEtapaId, novoId, etapaOriginal[2], etapaOriginal[3], etapaOriginal[4], new Date(), etapaOriginal[6] || '']);
   }
   invalidarCacheAba_(CONFIG.ABAS.ETAPAS);
 
@@ -321,7 +321,8 @@ function obterOrcamento(token, orcamentoId) {
     }, { custoTotal: 0, vendaTotal: 0 });
     return {
       id: etapa.id, numero: etapa.numero, nome: etapa.nome, itens: itensEtapa,
-      subtotalCusto: subtotal.custoTotal, subtotalVenda: subtotal.vendaTotal
+      subtotalCusto: subtotal.custoTotal, subtotalVenda: subtotal.vendaTotal,
+      faturamentoDireto: !!etapa.faturamentoDireto
     };
   });
 
@@ -332,6 +333,7 @@ function obterOrcamento(token, orcamentoId) {
   orcamento.valorTaxaAdm = totaisGerais.valorTaxaAdm;
   orcamento.valorTaxaEng = totaisGerais.valorTaxaEng;
   orcamento.valorLucro = totaisGerais.valorLucro;
+  orcamento.faturamentoDiretoTotal = totaisGerais.faturamentoDiretoTotal;
 
   return orcamento;
 }
@@ -362,6 +364,7 @@ function obterLinhasOrcamentoItensPorOrcamento_() {
 function listarItensOrcamento_(orcamentoId, padrao) {
   var linhas = obterLinhasOrcamentoItensPorOrcamento_()[String(orcamentoId)] || [];
   var lista = [];
+  var etapasFD = mapaEtapasFaturamentoDireto_();
 
   for (var idx = 0; idx < linhas.length; idx++) {
     var linha = linhas[idx];
@@ -391,6 +394,10 @@ function listarItensOrcamento_(orcamentoId, padrao) {
     var temCustoPersonalizado = custoOverride !== '' && custoOverride !== null && custoOverride !== undefined;
     if (temCustoPersonalizado) custoUnitario = Number(custoOverride);
 
+    // Item de etapa em faturamento direto: o cliente paga o fornecedor; sai a custo, sem BDI.
+    var faturamentoDireto = !!etapasFD[String(linha[11] || '')];
+    if (faturamentoDireto) { imposto = 0; taxaAdm = 0; taxaEng = 0; lucro = 0; }
+
     var bdi = calcularBDI_(imposto, taxaAdm, taxaEng, lucro);
     var custoTotal = custoUnitario * quantidade;
     var vendaUnitario = custoUnitario * (1 + bdi);
@@ -402,14 +409,16 @@ function listarItensOrcamento_(orcamentoId, padrao) {
       custoPersonalizado: temCustoPersonalizado,
       bdi: bdi, imposto: imposto, taxaAdministrativa: taxaAdm, taxaEngenharia: taxaEng, lucroEsperado: lucro,
       personalizado: temOverride, vendaUnitario: vendaUnitario, vendaTotal: vendaTotal,
-      etapaId: linha[11] || ''
+      etapaId: linha[11] || '', faturamentoDireto: faturamentoDireto
     });
   }
   return lista;
 }
 
+// Itens em faturamento direto ficam fora dos totais da DNP (custo, venda, impostos e lucro).
 function somarResumoBDI_(itens) {
   return itens.reduce(function (acc, item) {
+    if (item.faturamentoDireto) { acc.faturamentoDiretoTotal += item.custoTotal; return acc; }
     acc.custoTotal += item.custoTotal;
     acc.vendaTotal += item.vendaTotal;
     acc.valorImposto += item.vendaTotal * item.imposto / 100;
@@ -417,7 +426,7 @@ function somarResumoBDI_(itens) {
     acc.valorTaxaEng += item.vendaTotal * item.taxaEngenharia / 100;
     acc.valorLucro += item.vendaTotal * item.lucroEsperado / 100;
     return acc;
-  }, { custoTotal: 0, vendaTotal: 0, valorImposto: 0, valorTaxaAdm: 0, valorTaxaEng: 0, valorLucro: 0 });
+  }, { custoTotal: 0, vendaTotal: 0, valorImposto: 0, valorTaxaAdm: 0, valorTaxaEng: 0, valorLucro: 0, faturamentoDiretoTotal: 0 });
 }
 
 function montarRespostaEdicaoItem_(token, orcamentoId, etapaId) {
@@ -438,7 +447,8 @@ function montarRespostaEdicaoItem_(token, orcamentoId, etapaId) {
     sucesso: true,
     etapa: {
       id: etapaId, numero: etapaInfo ? etapaInfo.numero : '', nome: etapaInfo ? etapaInfo.nome : '',
-      itens: itensEtapa, subtotalCusto: subtotal.custoTotal, subtotalVenda: subtotal.vendaTotal
+      itens: itensEtapa, subtotalCusto: subtotal.custoTotal, subtotalVenda: subtotal.vendaTotal,
+      faturamentoDireto: etapaInfo ? !!etapaInfo.faturamentoDireto : false
     },
     orcamentoVendaTotal: resumoBDI.vendaTotal,
     resumoBDI: resumoBDI

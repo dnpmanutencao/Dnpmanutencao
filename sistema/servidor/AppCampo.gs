@@ -654,7 +654,7 @@ var APP_FUNCOES_SISTEMA = {
   listarProjetosParaSelecao: 1, listarProjetos: 1, atualizarStatusProjeto: 1, listarClientesParaSelecao: 1, listarItensParaSelecao: 1, listarFormasPagamento: 1, listarTiposDespesaReembolso: 1,
   listarRequisicoesCompra: 1, criarRequisicaoCompra: 1, marcarRequisicaoCompraCiente: 1, marcarRequisicaoCompraPaga: 1,
   listarReembolsos: 1, criarReembolso: 1, marcarReembolsoPago: 1,
-  atualizarCondicoesOrcamento: 1, editarDadosOrcamento: 1, duplicarOrcamento: 1, excluirOrcamento: 1, editarEtapa: 1, removerEtapa: 1,
+  atualizarCondicoesOrcamento: 1, editarDadosOrcamento: 1, duplicarOrcamento: 1, excluirOrcamento: 1, editarEtapa: 1, removerEtapa: 1, definirFaturamentoDiretoEtapa: 1,
   definirCustoOverrideItemOrcamento: 1, definirBDIItemOrcamento: 1, obterConfigBDI: 1, salvarConfigBDI: 1,
   converterOrcamentoEmProjeto: 1, verificarProjetoDoOrcamento: 1, editarItemMaoDeObra: 1, editarItemMaterial: 1,
   alternarStatusItemMaoDeObra: 1, alternarStatusItemMaterial: 1, editarComposicao: 1, removerSubitemComposicao: 1,

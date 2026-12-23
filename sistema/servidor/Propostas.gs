@@ -285,7 +285,8 @@ function preencherEscopo_(body, orc) {
     });
   } else {
     orc.etapas.forEach(function (etapa) {
-      clonarParagrafoEstilo_(body, '6\\.1 Inclusões', 'Etapa ' + etapa.numero + ' — ' + etapa.nome, pos);
+      clonarParagrafoEstilo_(body, '6\\.1 Inclusões', 'Etapa ' + etapa.numero + ' — ' + etapa.nome +
+        (etapa.faturamentoDireto ? ' (faturamento direto — fornecimento pelo cliente)' : ''), pos);
       pos++;
 
       var linhasTabela = [['Descrição', 'Quantidade', 'Unidade']];
@@ -414,7 +415,9 @@ function processarSecaoComercial_(body, orc, incluirComercial) {
   clonarParagrafoEstilo_(body, '12\\. TEMPO DE EXECUÇÃO', 'DETALHAMENTO DE VALORES');
 
   var linhasFinal = [['Descrição', 'Quantidade', 'Unitário', 'Valor Total']];
-  orc.etapas.forEach(function (etapa, idx) {
+  var etapasDnp = orc.etapas.filter(function (e) { return !e.faturamentoDireto; });
+  var etapasFD = orc.etapas.filter(function (e) { return e.faturamentoDireto; });
+  etapasDnp.forEach(function (etapa, idx) {
     linhasFinal.push([(idx + 1) + ' ' + etapa.nome.toUpperCase(), '', '', '']);
     etapa.itens.forEach(function (item) {
       linhasFinal.push([
@@ -434,7 +437,7 @@ function processarSecaoComercial_(body, orc, incluirComercial) {
   tabelaFinal.setColumnWidth(2, 70);
   tabelaFinal.setColumnWidth(3, 70);
   compactarTabela_(tabelaFinal);
-  formatarTabelaFinal_(tabelaFinal, orc.etapas);
+  formatarTabelaFinal_(tabelaFinal, etapasDnp);
   alinharColunas_(tabelaFinal, [
     null,
     DocumentApp.HorizontalAlignment.CENTER,
@@ -447,6 +450,60 @@ function processarSecaoComercial_(body, orc, incluirComercial) {
   extenso.editAsText().setItalic(true).setFontSize(9).setForegroundColor('#6B6B6B');
 
   adicionarDescritivoImpostos_(body, orc);
+  adicionarFaturamentoDireto_(body, etapasFD);
+}
+
+// Relação de materiais por faturamento direto: o cliente compra e paga o fornecedor.
+// Valores estimativos, a custo, FORA do valor total da proposta.
+var AVISO_FATURAMENTO_DIRETO_ = [
+  'Os materiais abaixo serão adquiridos pelo CONTRATANTE por faturamento direto, com nota fiscal emitida pelo fornecedor em nome do contratante, e NÃO fazem parte do valor desta proposta.',
+  'Os valores informados são ESTIMATIVOS, baseados em cotações preliminares e tabelas de referência (SINAPI e varejo), e servem apenas para planejamento do contratante.',
+  'A DNP não se responsabiliza por preços, cotações, prazos de entrega, disponibilidade, frete ou variações de mercado dos materiais. Quantidades de projeto básico, sujeitas a ajuste no projeto executivo; perdas, sobras e reposições por conta do contratante.',
+  'A DNP pode indicar fornecedores, conferir especificações e acompanhar o recebimento em obra, sem responsabilidade solidária pela compra.'
+];
+
+function adicionarFaturamentoDireto_(body, etapasFD) {
+  if (!etapasFD || !etapasFD.length) return;
+  body.appendPageBreak();
+  clonarParagrafoEstilo_(body, 'DETALHAMENTO DE VALORES', 'MATERIAIS POR FATURAMENTO DIRETO (VALORES ESTIMATIVOS)');
+  AVISO_FATURAMENTO_DIRETO_.forEach(function (t) {
+    var p = body.appendParagraph(t);
+    p.setSpacingAfter(4);
+    p.editAsText().setFontSize(9).setForegroundColor('#4A4A4A');
+  });
+
+  var linhas = [['Descrição', 'Quantidade', 'Unitário estimado', 'Total estimado']];
+  var total = 0;
+  etapasFD.forEach(function (etapa, idx) {
+    linhas.push([(idx + 1) + ' ' + etapa.nome.toUpperCase(), '', '', '']);
+    var sub = 0;
+    etapa.itens.forEach(function (item) {
+      sub += Number(item.custoTotal) || 0;
+      linhas.push([
+        item.descricao,
+        item.quantidade + ' ' + (item.unidade || ''),
+        formatarMoedaServidor_(item.custoUnitario),
+        formatarMoedaServidor_(item.custoTotal)
+      ]);
+    });
+    total += sub;
+    linhas.push(['SUBTOTAL ESTIMADO', '', '', formatarMoedaServidor_(sub)]);
+  });
+  linhas.push(['TOTAL ESTIMADO DOS MATERIAIS (não incluso no valor da proposta)', '', '', formatarMoedaServidor_(total)]);
+
+  var tabela = body.appendTable(linhas);
+  tabela.setColumnWidth(0, 240);
+  tabela.setColumnWidth(1, 90);
+  tabela.setColumnWidth(2, 70);
+  tabela.setColumnWidth(3, 70);
+  compactarTabela_(tabela);
+  formatarTabelaFinal_(tabela, etapasFD);
+  alinharColunas_(tabela, [
+    null,
+    DocumentApp.HorizontalAlignment.CENTER,
+    DocumentApp.HorizontalAlignment.RIGHT,
+    DocumentApp.HorizontalAlignment.RIGHT
+  ]);
 }
 
 // Descritivo de impostos (Simples Nacional - Anexo III): líquido, impostos por tributo e total.
@@ -460,6 +517,7 @@ function adicionarDescritivoImpostos_(body, orc) {
   var pct = function (x) { return x.toFixed(2).replace('.', ',') + '%'; };
   var impostos = 0;
   (orc.etapas || []).forEach(function (etapa) {
+    if (etapa.faturamentoDireto) return;
     (etapa.itens || []).forEach(function (item) {
       impostos += (Number(item.vendaTotal) || 0) * (Number(item.imposto) || 0) / 100;
     });

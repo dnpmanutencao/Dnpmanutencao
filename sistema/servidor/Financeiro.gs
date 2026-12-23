@@ -13,7 +13,7 @@ function calcularCustoPrevistoOrcamento_(orcamentoId) {
   if (!orcamentoId) return 0;
   var padraoNeutro = { imposto: 0, taxaAdministrativa: 0, taxaEngenharia: 0, lucroEsperado: 0 };
   var itens = listarItensOrcamento_(orcamentoId, padraoNeutro);
-  return itens.reduce(function (acc, item) { return acc + item.custoTotal; }, 0);
+  return itens.reduce(function (acc, item) { return item.faturamentoDireto ? acc : acc + item.custoTotal; }, 0);
 }
 
 // Valor total contratado (venda) do orçamento, com o BDI real — usado para saber quanto
@@ -22,7 +22,7 @@ function calcularValorContratadoOrcamento_(orcamentoId) {
   if (!orcamentoId) return 0;
   var padrao = obterConfigBDI_();
   var itens = listarItensOrcamento_(orcamentoId, padrao);
-  return itens.reduce(function (acc, item) { return acc + item.vendaTotal; }, 0);
+  return itens.reduce(function (acc, item) { return item.faturamentoDireto ? acc : acc + item.vendaTotal; }, 0);
 }
 
 // Soma o valor FINAL de cada medição (ValorTotal - Desconto + Acréscimo) — não o bruto —

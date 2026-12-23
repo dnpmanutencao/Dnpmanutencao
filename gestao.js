@@ -150,6 +150,7 @@ function gTelaOrcamento() {
     '<div class="grade" style="font-size:14px"><div><span class="muted">Custo</span><br><b>' + brl(o.custoTotal) + '</b></div><div><span class="muted">Venda</span><br><b>' + brl(o.vendaTotal) + '</b></div>' +
     '<div><span class="muted">Imposto</span><br>' + brl(o.valorImposto) + '</div><div><span class="muted">Taxa adm.</span><br>' + brl(o.valorTaxaAdm) + '</div>' +
     '<div><span class="muted">Taxa eng.</span><br>' + brl(o.valorTaxaEng) + '</div><div><span class="muted">Lucro</span><br>' + brl(o.valorLucro) + '</div></div>' +
+    (o.faturamentoDiretoTotal > 0 ? '<p class="muted" style="margin:6px 0 0">Material por faturamento direto (estimativo, fora da venda): <b>' + brl(o.faturamentoDiretoTotal) + '</b></p>' : '') +
     (ed ? '<label>Status</label><select id="g-st">' + STATUS_ORC.map(function (s) { return '<option' + (s === o.status ? ' selected' : '') + '>' + s + '</option>'; }).join('') + '</select>' : '<p>Status: <span class="tag">' + esc(o.status) + '</span></p>') +
     (ed ? '<div style="height:10px"></div><button class="btn" id="g-pdf">📄 Gerar PDF da proposta</button>' : '') +
     '<div style="height:8px"></div><button class="btn sec" id="g-props">📂 Propostas já geradas</button><div id="g-props-l"></div>' +
@@ -171,8 +172,9 @@ function gTelaOrcamento() {
 
   var itensHtml = '';
   (o.etapas || []).forEach(function (e) {
-    itensHtml += '<div class="mdo"><div class="row"><b style="flex:1">' + esc(e.numero + ' – ' + e.nome) + '</b><span class="muted" style="flex:0 0 auto">' + brl(e.subtotalVenda) + '</span></div>' +
-      (ed && rasc ? '<div class="row" style="margin-top:6px"><button class="btn sec" style="padding:4px 8px;font-size:12px" onclick="gEtapaRenomear(\'' + e.id + '\')">✏️ Renomear</button><button class="btn sec" style="padding:4px 8px;font-size:12px" onclick="gEtapaRemover(\'' + e.id + '\')">🗑 Remover etapa</button></div>' : '') +
+    itensHtml += '<div class="mdo"><div class="row"><b style="flex:1">' + esc(e.numero + ' – ' + e.nome) + '</b><span class="muted" style="flex:0 0 auto">' + brl(e.faturamentoDireto ? e.subtotalCusto : e.subtotalVenda) + '</span></div>' +
+      (e.faturamentoDireto ? '<p style="margin:4px 0 0"><span class="tag">Faturamento direto</span> <span class="muted">cliente compra do fornecedor · valores estimativos a custo, fora do total da proposta</span></p>' : '') +
+      (ed && rasc ? '<div class="row" style="margin-top:6px"><button class="btn sec" style="padding:4px 8px;font-size:12px" onclick="gEtapaFD(\'' + e.id + '\',' + !e.faturamentoDireto + ')">' + (e.faturamentoDireto ? '↩ Voltar para fornecimento DNP' : '🧾 Faturamento direto') + '</button><button class="btn sec" style="padding:4px 8px;font-size:12px" onclick="gEtapaRenomear(\'' + e.id + '\')">✏️ Renomear</button><button class="btn sec" style="padding:4px 8px;font-size:12px" onclick="gEtapaRemover(\'' + e.id + '\')">🗑 Remover etapa</button></div>' : '') +
       '<ul class="lista">' + e.itens.map(function (it) {
         var podeIt = cr && rasc;
         return '<li style="flex-wrap:wrap"><span style="flex:1 1 100%">' + esc(it.descricao) + '<br><span class="muted">' + (TIPO_ITEM[it.tipoItem] || it.tipoItem) + ' · custo ' + brl(it.custoUnitario) + (it.custoPersonalizado ? ' (personalizado)' : '') + ' · BDI ' + (Number(it.bdi) * 100).toFixed(2).replace('.', ',') + '%' + (it.personalizado ? ' (personalizado)' : '') + ' · venda ' + brl(it.vendaUnitario) + '/' + esc(it.unidade || 'un') + '</span></span>' +
@@ -225,6 +227,7 @@ function gLinksProposta(r) {
 }
 function gQtd(itemId, q) { gAcao('editarQuantidadeItemOrcamento', [itemId, Number(q)], 'Quantidade alterada.'); }
 function gRemoverItem(itemId) { if (!confirm('Remover este item?')) return; gAcao('removerItemOrcamento', [itemId], 'Item removido.'); }
+function gEtapaFD(id, ativo) { if (!confirm(ativo ? 'Marcar esta etapa como faturamento direto? Os itens passam a sair a custo, como valores estimativos, fora do total da proposta.' : 'Voltar esta etapa para fornecimento DNP (com BDI e dentro do total)?')) return; gAcao('definirFaturamentoDiretoEtapa', [id, ativo], ativo ? 'Etapa marcada como faturamento direto.' : 'Etapa voltou para fornecimento DNP.'); }
 function gEtapaRenomear(id) { var e = G.orc.etapas.filter(function (x) { return x.id === id; })[0]; var n = prompt('Nome da etapa:', e.nome); if (!n || !n.trim()) return; gAcao('editarEtapa', [id, { nome: n.trim(), numero: e.numero }], 'Etapa renomeada.'); }
 function gEtapaRemover(id) { if (!confirm('Remover a etapa e todos os itens dela?')) return; gAcao('removerEtapa', [id], 'Etapa removida.'); }
 function gCustoItem(id, atual, pers) {

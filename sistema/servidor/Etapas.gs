@@ -5,11 +5,45 @@ function listarEtapas(token, orcamentoId) {
   var lista = [];
   for (var i = 1; i < dados.length; i++) {
     if (String(dados[i][1]) === String(orcamentoId)) {
-      lista.push({ id: dados[i][0], numero: dados[i][2], nome: dados[i][3], ordem: Number(dados[i][4]) || 0 });
+      lista.push({ id: dados[i][0], numero: dados[i][2], nome: dados[i][3], ordem: Number(dados[i][4]) || 0,
+        faturamentoDireto: ehFaturamentoDireto_(dados[i][6]) });
     }
   }
   lista.sort(function (a, b) { return a.ordem - b.ordem; });
   return lista;
+}
+
+// Faturamento direto: a etapa vira uma relação de materiais que o cliente compra direto do
+// fornecedor (nota no nome do cliente). Os itens dela saem a custo (sem BDI), com valor
+// ESTIMATIVO, e ficam fora do valor da proposta, do custo/venda do orçamento e do contratado.
+// Fica na coluna G (FaturamentoDireto) da aba Etapas; o cabeçalho é criado na primeira marcação.
+function ehFaturamentoDireto_(v) {
+  return v === true || String(v).toUpperCase() === 'TRUE' || String(v) === '1' || String(v).toUpperCase() === 'SIM';
+}
+
+function mapaEtapasFaturamentoDireto_() {
+  var dados = obterDadosAba_(CONFIG.ABAS.ETAPAS);
+  var mapa = {};
+  for (var i = 1; i < dados.length; i++) {
+    if (ehFaturamentoDireto_(dados[i][6])) mapa[String(dados[i][0])] = true;
+  }
+  return mapa;
+}
+
+function definirFaturamentoDiretoEtapa(token, etapaId, ativo) {
+  exigirPermissao_(token, 'orcamentos', 'editar');
+  var planilha = obterPlanilha_();
+  var aba = planilha.getSheetByName(CONFIG.ABAS.ETAPAS);
+  if (String(aba.getRange(1, 7).getValue()) !== 'FaturamentoDireto') aba.getRange(1, 7).setValue('FaturamentoDireto');
+  var valores = aba.getDataRange().getValues();
+  for (var i = 1; i < valores.length; i++) {
+    if (String(valores[i][0]) === String(etapaId)) {
+      aba.getRange(i + 1, 7).setValue(ativo ? 'TRUE' : '');
+      invalidarCacheAba_(CONFIG.ABAS.ETAPAS);
+      return { sucesso: true };
+    }
+  }
+  throw new Error('Etapa não encontrada.');
 }
 
 function criarEtapa(token, orcamentoId, dados) {
