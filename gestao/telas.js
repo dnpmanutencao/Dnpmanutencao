@@ -19,11 +19,26 @@ function tFn(fn, args, msg, depois) {
     aviso((r && r.mensagem) || 'Feito.', 'ok'); if (depois) depois(r); return r;
   }).catch(function (e) { aviso(e.message, 'err'); throw e; });
 }
+// Gera o arquivo mostrando o progresso dentro do app; o PDF abre pelo toque no botão
+// (aba em branco aberta antes da hora trava no celular).
 function tPdf(fn, args) {
-  if (!gOnline()) return;
-  var w = window.open('', '_blank'); aviso('Gerando arquivo...');
-  sys(fn, args).then(function (r) { var u = r && (r.url || r.link || r); aviso('Pronto.', 'ok'); if (typeof u === 'string' && /^http/.test(u)) { if (w) w.location = u; else window.open(u, '_blank'); } else { if (w) w.close(); aviso('Arquivo gerado.', 'ok'); } }).catch(function (e) { if (w) w.close(); aviso(e.message, 'err'); });
+  if (!gOnline() || $('t-pdf')) return;
+  var d = document.createElement('div'), ini = Date.now(); d.id = 't-pdf';
+  d.style.cssText = 'position:fixed;inset:0;z-index:20;background:#0008;display:flex;align-items:center;justify-content:center;padding:20px';
+  var caixa = function (html) { d.innerHTML = '<div class="card" style="width:100%;max-width:380px;margin:0;text-align:center">' + html + '</div>'; };
+  var seg = function () { return Math.round((Date.now() - ini) / 1000); };
+  var fechar = '<button class="btn sec" style="margin-top:8px" onclick="tPdfFechar()">Fechar</button>';
+  caixa('<h2 style="font-size:16px">Gerando PDF...</h2><p class="muted"><span id="t-pdf-s">0</span> s. Deixe o app aberto.</p>');
+  document.body.appendChild(d);
+  var rel = setInterval(function () { var e = $('t-pdf-s'); if (e) e.textContent = seg(); }, 1000);
+  return sys(fn, args).then(function (r) {
+    clearInterval(rel);
+    var u = r && (r.url || r.link || r);
+    if (typeof u !== 'string' || !/^https?:/.test(u)) { caixa('<h2 style="font-size:16px">Arquivo gerado</h2>' + fechar); return; }
+    caixa('<h2 style="font-size:16px">PDF pronto</h2><p class="muted">Gerado em ' + seg() + ' s.</p><a class="btn lar" target="_blank" rel="noopener" href="' + esc(u) + '" onclick="setTimeout(tPdfFechar, 500)" style="display:block;box-sizing:border-box;text-align:center;text-decoration:none;padding:12px;border-radius:10px">📄 Abrir PDF</a>' + fechar);
+  }).catch(function (e) { clearInterval(rel); caixa('<h2 style="font-size:16px">Não foi possível gerar</h2><p class="muted">' + esc(e.message) + '</p>' + fechar); });
 }
+function tPdfFechar() { var d = $('t-pdf'); if (d) d.remove(); }
 function tLi(onclick, titulo, badge, sub) { return '<li style="cursor:pointer;display:block" onclick="' + onclick + '"><div style="display:flex;justify-content:space-between;gap:8px"><b>' + titulo + '</b>' + (badge ? aBadge(badge) : '') + '</div>' + (sub ? '<span class="muted" style="font-size:13px">' + sub + '</span>' : '') + '</li>'; }
 function tBtn(txt, onclick, cls) { return '<button class="btn ' + (cls || '') + '" style="margin-top:8px" onclick="' + onclick + '">' + txt + '</button>'; }
 function tId(s) { return String(s).replace(/'/g, "\\'"); }

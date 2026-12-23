@@ -67,14 +67,7 @@ function mdAcao(fn, extra) {
     return sys('obterMedicao', [MD.med.id]).then(function (m) { MD.med = m; aviso('Salvo.', 'ok'); if (G.view === 'medVer') mdTelaVer(); });
   }).catch(function (e) { aviso(e.message, 'err'); if (G.view === 'medVer') mdTelaVer(); });
 }
-function mdPdf() {
-  if (!gOnline()) return;
-  var w = window.open('', '_blank'); aviso('Gerando PDF... pode levar alguns segundos.');
-  sys('exportarMedicaoPdf', [MD.med.id, $('md-p1').checked, $('md-p2').checked]).then(function (r) {
-    var u = r && (r.url || r); aviso('PDF pronto.', 'ok');
-    if (w) w.location = u; else window.open(u, '_blank');
-  }).catch(function (e) { if (w) w.close(); aviso(e.message, 'err'); });
-}
+function mdPdf() { tPdf('exportarMedicaoPdf', [MD.med.id, $('md-p1').checked, $('md-p2').checked]); }
 function mdExcluir() {
   if (!confirm('Excluir a medição nº ' + MD.med.numero + '? Os apontamentos voltam a ficar pendentes.')) return;
   if (!gOnline()) return;
